@@ -1,13 +1,14 @@
 "use client";
 
 import { startTransition, useActionState, useEffect } from "react";
-import { confirmSubscription } from "@/app/confirm/actions";
 import PageBrand, { BrandActions, BrandLink, PageBrandConfirmClosed } from "@/components/PageBrand";
+import { postLinkToken } from "@/lib/link-pages";
 
-// The branded confirm page. Like the stock one, it confirms once the page's script runs. confirmed: the address
-// already confirmed, so there's nothing to run. A failed request shows a way to try again, never an error page.
+// The branded confirm page. Like the stock one (components/FormConfirm.jsx), it posts the token to /api/confirm once the
+// page's script runs. confirmed: the address already confirmed, so there's nothing to run. A refused or failed request
+// shows a way to try again, never an error page.
 export default function FormConfirmBrand({ brand, token, fromEmail, confirmed = false }) {
-	const [state, confirm, isPending] = useActionState(() => confirmSafely(token), null);
+	const [state, confirm, isPending] = useActionState(postLinkToken.bind(null, "/api/confirm", token), null);
 
 	useEffect(() => {
 		if (!confirmed) startTransition(confirm);
@@ -35,7 +36,11 @@ export default function FormConfirmBrand({ brand, token, fromEmail, confirmed = 
 	if (state?.error) {
 		return (
 			<PageBrand brand={brand} eyebrow="Hmm" title="That didn't go through" focusTitle>
-				<p>Something went wrong on our end. Give it another try in a moment.</p>
+				<p>
+					{state.error === "busy"
+						? "Too many clicks from your network. Give it another try in a few minutes."
+						: "Something went wrong on our end. Give it another try in a moment."}
+				</p>
 				<BrandActions>
 					<button type="button" className="tt-button tt-primary" disabled={isPending} onClick={() => startTransition(confirm)}>
 						{isPending ? "Confirming…" : "Try again"}
@@ -54,12 +59,4 @@ export default function FormConfirmBrand({ brand, token, fromEmail, confirmed = 
 			</BrandActions>
 		</PageBrand>
 	);
-}
-
-async function confirmSafely(token) {
-	try {
-		return await confirmSubscription(token);
-	} catch {
-		return { error: "failed" };
-	}
 }
