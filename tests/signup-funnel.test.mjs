@@ -3,7 +3,7 @@ import { after, before, describe, test } from "node:test";
 import mongoose from "mongoose";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createConfirmToken } from "../lib/confirmation.js";
-import { activate, anonymous, as, callApi, catchRedirect, form, signIn, startTestApp } from "./helpers/app.mjs";
+import { activate, anonymous, as, callApi, catchRedirect, confirmFromPage, form, signIn, startTestApp } from "./helpers/app.mjs";
 import { flushAfter } from "./stubs/next-server.mjs";
 
 // Fork: the signup funnel tacoandtell.com's daily report reads. Opening the confirm page notes confirmOpenedAt once,
@@ -36,7 +36,6 @@ before(async () => {
 	m = {
 		newsletters: await import("../app/(app)/newsletters/actions.js"),
 		apiKeys: await import("../app/(app)/api-keys/actions.js"),
-		confirm: await import("../app/confirm/actions.js"),
 		confirmPage: await import("../app/confirm/page.js"),
 		funnelRoute: await import("../app/api/signup-funnel/route.js"),
 		funnel: await import("../lib/signup-funnel.js"),
@@ -153,7 +152,7 @@ describe("opening the confirm page", () => {
 		const token = tokenFor(contact);
 		await openConfirmPage(token);
 		const opened = (await load(contact)).confirmOpenedAt;
-		assert.deepEqual(await anonymous(() => m.confirm.confirmSubscription(token)), { ok: true });
+		assert.deepEqual((await confirmFromPage(token)).body, { ok: true });
 		await flushAfter();
 		const confirmed = await load(contact);
 		assert.equal(confirmed.status, "active");

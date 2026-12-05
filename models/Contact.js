@@ -15,6 +15,8 @@ const contactSchema = new mongoose.Schema(
 		sourceDomain: { type: String, trim: true },
 		// Fork: the page of the newsletter's own site whose form they used, like /frisco (lib/signup-funnel.js).
 		signupPath: { type: String, trim: true },
+		// And the form they used: the newsletter's ID for its first form (lib/signup-form.js getSignupForms).
+		sourceFormId: { type: mongoose.Schema.Types.ObjectId },
 		// Where the person was, as a two-letter code (lib/countries.js): from the signup that added them, their confirmation, or
 		// else their first click in an email.
 		country: { type: String },
@@ -31,6 +33,9 @@ const contactSchema = new mongoose.Schema(
 			at: { type: Date },
 		},
 		subscribedAt: { type: Date, default: Date.now },
+		// Signed up through a form (lib/signups.js), whose source the API can't set: its complaints and spam traps in the next
+		// days only pause (LIMITS.signupDays).
+		formSignupAt: { type: Date },
 		confirmedAt: { type: Date },
 		// Fork: when the confirm page first loaded for this pending contact. Signing up again starts it over.
 		confirmOpenedAt: { type: Date },
@@ -43,7 +48,10 @@ const contactSchema = new mongoose.Schema(
 			messageId: { type: mongoose.Schema.Types.ObjectId },
 		},
 		unsubscribedAt: { type: Date },
+		// Any email, and an issue (a campaign or last-chance email): only an issue makes a contact one the account already
+		// emailed (lib/first-send.js).
 		lastSentAt: { type: Date },
+		lastIssueAt: { type: Date },
 		lastOpenAt: { type: Date },
 		lastClickAt: { type: Date },
 		// List cleanup (lib/cleanup.js): issues received since the last sign of life (open, click,
@@ -51,6 +59,9 @@ const contactSchema = new mongoose.Schema(
 		ignoredIssues: { type: Number },
 		lastEngagedAt: { type: Date },
 		lastChanceAt: { type: Date },
+		// Its welcome or confirmation email waits for the review of who sends its newsletter (lib/signup-holds.js): since
+		// when. It goes out once the newsletter passes.
+		signupHeldAt: { type: Date },
 		// Bounced without a send of this account: a send skipped it, on the never-email list (lib/global-suppressions.js),
 		// or the list hygiene stopped it (lib/list-hygiene.js), which sets undeliverableReason and the status it had.
 		undeliverableAt: { type: Date },
@@ -114,6 +125,8 @@ contactSchema.index({ newsletterId: 1, tags: 1, subscribedAt: -1, _id: -1 });
 contactSchema.index({ newsletterId: 1, source: 1, subscribedAt: -1, _id: -1 });
 // The list cleanup totals in newsletter settings.
 contactSchema.index({ newsletterId: 1, lastChanceAt: 1 }, { partialFilterExpression: { lastChanceAt: { $exists: true } } });
+// The signup emails waiting for a newsletter's review, the oldest first (lib/signup-holds.js): few contacts have one.
+contactSchema.index({ newsletterId: 1, signupHeldAt: 1 }, { partialFilterExpression: { signupHeldAt: { $exists: true } } });
 // An admin taking an address off the never-email list finds the contacts it stopped, in every account.
 contactSchema.index({ email: 1 }, { partialFilterExpression: { undeliverableAt: { $exists: true } } });
 

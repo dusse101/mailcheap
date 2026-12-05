@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createConfirmToken } from "../lib/confirmation.js";
 import { getPublicBrand } from "../lib/public-brand.js";
 import { createUnsubscribeToken } from "../lib/unsubscribe.js";
-import { activate, anonymous, as, catchRedirect, form, signIn, startTestApp, withEnv } from "./helpers/app.mjs";
+import { activate, anonymous, as, catchRedirect, confirmFromPage, form, signIn, startTestApp, withEnv } from "./helpers/app.mjs";
 import { flushAfter } from "./stubs/next-server.mjs";
 
 // The confirm page confirms from its script, as upstream's does. With PUBLIC_PAGES_BRAND set, the confirm, keep and unsubscribe pages wear the brand; without it they're the stock pages.
@@ -19,7 +19,6 @@ before(async () => {
 	app = await startTestApp();
 	m = {
 		newsletters: await import("../app/(app)/newsletters/actions.js"),
-		confirm: await import("../app/confirm/actions.js"),
 		confirmPage: await import("../app/confirm/page.js"),
 		keepPage: await import("../app/keep/page.js"),
 		unsubscribePage: await import("../app/unsubscribe/page.js"),
@@ -76,22 +75,22 @@ describe("confirming a subscription", () => {
 		});
 	}
 
-	test("both confirm pages confirm as soon as their script runs", async () => {
+	test("both confirm pages post to /api/confirm as soon as their script runs", async () => {
 		for (const file of ["components/FormConfirm.jsx", "components/FormConfirmBrand.jsx"]) {
 			const source = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
 			assert.match(source, /useEffect\(/, file);
-			assert.match(source, /confirmSubscription/, file);
-			assert.doesNotMatch(source, /\/api\/confirm/, file);
+			assert.match(source, /postLinkToken\.bind\(null, "\/api\/confirm", token\)/, file);
+			assert.doesNotMatch(source, /app\/confirm\/actions/, file);
 		}
 	});
 
 	test("confirming works, and confirming again still says you're in", async () => {
 		const contact = await pendingContact("press@example.org");
 		const token = createConfirmToken({ contactId: contact._id, newsletterId: user.newsletterId });
-		assert.deepEqual(await anonymous(() => m.confirm.confirmSubscription(token)), { ok: true });
+		assert.deepEqual((await confirmFromPage(token)).body, { ok: true });
 		await flushAfter();
 		assert.equal(await statusOf(contact), "active");
-		assert.deepEqual(await anonymous(() => m.confirm.confirmSubscription(token)), { ok: true });
+		assert.deepEqual((await confirmFromPage(token)).body, { ok: true });
 	});
 
 	test("the confirm page sends no referrer", async () => {
@@ -138,7 +137,7 @@ describe("confirming a subscription", () => {
 		assert.doesNotMatch(html, /<form|<button/);
 		assert.doesNotMatch(html, /isn&#x27;t waiting to confirm/);
 
-		await anonymous(() => m.confirm.confirmSubscription(token));
+		assert.deepEqual((await confirmFromPage(token)).body, { error: "invalid" }, "a post anyway confirms nothing");
 		await flushAfter();
 		const after = await m.Contact.findOne({ accountId: user.accountId, _id: contact._id })
 			.select({ status: 1, confirmedAt: 1, lastChanceAt: 1, ignoredIssues: 1 })
@@ -159,7 +158,7 @@ describe("confirming a subscription", () => {
 				...(status === "unsubscribed" && { unsubscribedAt: new Date() }),
 			});
 			const token = createConfirmToken({ contactId: contact._id, newsletterId: user.newsletterId });
-			assert.deepEqual(await anonymous(() => m.confirm.confirmSubscription(token)), { error: "invalid" });
+			assert.deepEqual((await confirmFromPage(token)).body, { error: "invalid" });
 			const html = await withEnv(BRAND, () => renderPage(m.confirmPage, { token }));
 			assert.match(html, /isn&#x27;t waiting to confirm/, status);
 			assert.doesNotMatch(html, /<form|<button/, status);
@@ -172,7 +171,7 @@ describe("confirming a subscription", () => {
 		const contact = await pendingContact("bad-token@example.org");
 		const token = createConfirmToken({ contactId: contact._id, newsletterId: user.newsletterId }, Date.now() - 31 * 86_400_000);
 		for (const bad of ["not-a-token", `${token.slice(0, -2)}xx`, token]) {
-			assert.deepEqual(await anonymous(() => m.confirm.confirmSubscription(bad)), { error: "invalid" });
+			assert.deepEqual((await confirmFromPage(bad)).body, { error: "invalid" });
 			const html = await withEnv(BRAND, () => renderPage(m.confirmPage, { token: bad }));
 			assert.match(html, /This link has gone stale/);
 			assert.match(html, /href="https:\/\/tacoandtell\.com\/issues"/);

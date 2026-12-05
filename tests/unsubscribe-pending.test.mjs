@@ -3,7 +3,7 @@ import { after, before, describe, test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createConfirmToken } from "../lib/confirmation.js";
 import { createUnsubscribeToken } from "../lib/unsubscribe.js";
-import { activate, anonymous, as, callApi, catchRedirect, form, signIn, startTestApp, withEnv } from "./helpers/app.mjs";
+import { activate, anonymous, as, callApi, catchRedirect, confirmFromPage, form, signIn, startTestApp, withEnv } from "./helpers/app.mjs";
 import { flushAfter } from "./stubs/next-server.mjs";
 import { sent as sesEmails } from "./stubs/ses.mjs";
 
@@ -68,7 +68,6 @@ before(async () => {
 		apiKeys: await import("../app/(app)/api-keys/actions.js"),
 		unsubscribeRoute: await import("../app/api/unsubscribe/route.js"),
 		unsubscribePage: await import("../app/unsubscribe/page.js"),
-		confirm: await import("../app/confirm/actions.js"),
 		events: await import("../lib/email-events.js"),
 		Contact: (await import("../models/Contact.js")).default,
 		Message: (await import("../models/Message.js")).default,
@@ -134,7 +133,7 @@ describe("unsubscribing while pending", () => {
 		const contact = await pending("changed-mind@example.org");
 		await m.unsubscribeRoute.POST(unsubscribeRequest(contact).request);
 		const token = createConfirmToken({ contactId: contact._id, newsletterId: user.newsletterId });
-		assert.deepEqual(await anonymous(() => m.confirm.confirmSubscription(token)), { error: "invalid" });
+		assert.deepEqual((await confirmFromPage(token)).body, { error: "invalid" });
 		assert.equal((await find("changed-mind@example.org")).status, "unsubscribed");
 
 		const before = sesEmails.length;
