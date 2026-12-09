@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import sharp from "sharp";
 import { getConfirmationContent } from "../lib/confirmation-content.js";
 import { MAX_TAG_LENGTH } from "../lib/contact-fields.js";
 import { toDraftEmail } from "../lib/newsletter-emails.js";
-import { activate, addAuthor, as, callApi, catchRedirect, form, jsonRequest, signIn, startTestApp, withEnv } from "./helpers/app.mjs";
+import { activate, addAuthor, as, callApi, catchRedirect, form, jsonRequest, mockService, signIn, startTestApp, withEnv } from "./helpers/app.mjs";
 import { flushAfter } from "./stubs/next-server.mjs";
 import { published } from "./stubs/qstash.mjs";
 import { remoteImages } from "./stubs/remote-image.mjs";
@@ -181,7 +182,8 @@ describe("key levels", () => {
 		const webOnly = await draft(user, { subject: "Web only" });
 		await m.Newsletter.updateOne({ _id: user.newsletterId, accountId: user.accountId }, { $set: { archiveEnabled: true } });
 		const sent = { status: "sent", sentAt: new Date("2026-10-20T12:00:00Z") };
-		await m.Campaign.updateOne({ _id: live, accountId: user.accountId }, { $set: { ...sent, archiveSlug: "out-there" } });
+		const leftOut = "64b000000000000000000001";
+		await m.Campaign.updateOne({ _id: live, accountId: user.accountId }, { $set: { ...sent, archiveSlug: "out-there", exceptSegmentIds: [leftOut] } });
 		await m.Campaign.updateOne(
 			{ _id: unlisted, accountId: user.accountId },
 			{ $set: { ...sent, sentAt: new Date("2026-10-19T12:00:00Z"), archiveSlug: "unlisted", archiveListed: false } }
@@ -207,12 +209,16 @@ describe("key levels", () => {
 		assert.equal(listed.status, 200);
 		assert.deepEqual(listed.body.campaigns.map(({ id }) => id), [webOnly, live]);
 		assert.deepEqual((await api(readKey, "GET", "/campaigns")).body.campaigns.map(({ id }) => id), [webOnly, live]);
+		assert.deepEqual(listed.body.campaigns.map(({ exceptSegmentIds }) => exceptSegmentIds), [[], []], "segments left out stay private");
 		assert.deepEqual((await api(readKey, "GET", "/campaigns?status=draft")).body.campaigns, []);
 		assert.deepEqual((await api(readKey, "GET", "/campaigns?status=paused")).body.campaigns, [], "held issues stay off the list");
 		const issue = await api(readKey, "GET", `/campaigns/${live}`);
 		assert.equal(issue.status, 200);
 		assert.equal(issue.body.subject, "Out there");
 		assert.match(issue.body.content, /readers/);
+		assert.deepEqual(issue.body.exceptSegmentIds, []);
+		assert.deepEqual(issue.body.exceptSegments, []);
+		assert.deepEqual((await api(user.key, "GET", `/campaigns/${live}`)).body.exceptSegmentIds, [leftOut], "a full access key still sees them");
 		assert.equal((await api(readKey, "GET", `/campaigns/${webOnly}`)).status, 200);
 		assert.equal((await api(readKey, "GET", `/campaigns/${unlisted}`)).status, 200, "an unlisted issue's page is public by its URL");
 		assertError(await api(readKey, "GET", `/campaigns/${pending}`), 404, "not_found");
@@ -453,6 +459,76 @@ describe("errors", () => {
 		assert.equal(assertError(viaOtherKey, 429, "rate_limited"), "Too many create_api_key calls on this account, try again later");
 		const stranger = await customer("other-limits@example.com");
 		assert.equal((await api(stranger.key, "POST", "/api-keys", { name: "Theirs", level: "signups" })).status, 201, "another account counts on its own");
+	});
+
+	test("each key's requests are burst-limited before the database is asked", async () => {
+		assert.deepEqual(
+			[m.rest.REQUESTS_PER_KEY, m.rest.REQUESTS_PER_KEY_BURST, m.rest.REQUESTS_PER_IP],
+			[
+				{ name: "api-requests", limit: 120, window: "1 m" },
+				{ name: "api-requests-burst", limit: 10, window: "1 s" },
+				{ name: "api-requests-ip", limit: 120, window: "1 m" },
+			]
+		);
+		const previous = {
+			rate: process.env.MAILCHEAP_API_RATE_LIMIT,
+			burst: process.env.MAILCHEAP_API_BURST_LIMIT,
+			ip: process.env.MAILCHEAP_API_IP_LIMIT,
+		};
+		process.env.MAILCHEAP_API_RATE_LIMIT = "120";
+		process.env.MAILCHEAP_API_BURST_LIMIT = "10";
+		process.env.MAILCHEAP_API_IP_LIMIT = "10000";
+		try {
+			// A made-up key still matches the bearer shape: after the burst, further calls are refused without auth.
+			const key = `mc_${"A".repeat(43)}`;
+			const responses = [];
+			for (let index = 0; index < 12; index += 1) responses.push(await api(key, "GET", "/campaigns"));
+			assert.deepEqual(
+				responses.map(({ status }) => status),
+				[...Array(10).fill(401), 429, 429]
+			);
+			const limited = responses[10];
+			assert.equal(assertError(limited, 429, "rate_limited"), "Too many requests, retry shortly");
+			assert.equal(limited.headers.get("retry-after"), "1");
+			assert.equal(limited.headers.get("x-ratelimit-limit"), "10");
+			assert.equal(limited.headers.get("x-ratelimit-remaining"), "0");
+			assert.match(limited.headers.get("x-ratelimit-reset") ?? "", /^\d+$/);
+		} finally {
+			process.env.MAILCHEAP_API_RATE_LIMIT = previous.rate;
+			process.env.MAILCHEAP_API_BURST_LIMIT = previous.burst;
+			process.env.MAILCHEAP_API_IP_LIMIT = previous.ip;
+		}
+	});
+
+	test("rotating forged keys from one address are limited before the database is asked", async () => {
+		const previous = {
+			rate: process.env.MAILCHEAP_API_RATE_LIMIT,
+			burst: process.env.MAILCHEAP_API_BURST_LIMIT,
+			ip: process.env.MAILCHEAP_API_IP_LIMIT,
+		};
+		process.env.MAILCHEAP_API_RATE_LIMIT = "10000";
+		process.env.MAILCHEAP_API_BURST_LIMIT = "10000";
+		process.env.MAILCHEAP_API_IP_LIMIT = "5";
+		try {
+			const ip = "203.0.113.77";
+			const responses = [];
+			for (let index = 0; index < 6; index += 1) {
+				const key = `mc_${String(index).padStart(43, "B")}`;
+				responses.push(await callApi("GET", "/api/v1/campaigns", { key, headers: { "x-forwarded-for": ip } }));
+			}
+			assert.deepEqual(
+				responses.map(({ status }) => status),
+				[401, 401, 401, 401, 401, 429]
+			);
+			const limited = responses[5];
+			assert.equal(assertError(limited, 429, "rate_limited"), "Too many requests, retry shortly");
+			assert.equal(limited.headers.get("x-ratelimit-limit"), "5");
+			assert.equal(limited.headers.get("x-ratelimit-remaining"), "0");
+		} finally {
+			process.env.MAILCHEAP_API_RATE_LIMIT = previous.rate;
+			process.env.MAILCHEAP_API_BURST_LIMIT = previous.burst;
+			process.env.MAILCHEAP_API_IP_LIMIT = previous.ip;
+		}
 	});
 
 	test("an account without an active plan only reaches billing", async () => {
@@ -959,6 +1035,52 @@ describe("newsletters and images", () => {
 		assertError(await api(user.key, "POST", "/images", { base64: Buffer.from("<svg/>").toString("base64") }), 400, "validation_failed");
 		assertError(await api(user.key, "POST", "/images", {}), 400, "validation_failed");
 		assertError(await api(user.key, "POST", "/images", { url: "https://images.example.com/missing.png" }), 400, "validation_failed");
+	});
+
+	test("a YouTube or Vimeo link becomes a video block: its picture with a play button, stored like an upload, linking to the video", async () => {
+		const user = await customer("videos-api@example.com");
+		const picture = new Uint8Array(await sharp({ create: { width: 480, height: 360, channels: 3, background: "#336699" } }).jpeg().toBuffer());
+		mockService("https://www.youtube.com/oembed", (url) =>
+			url.searchParams.get("url") === "https://www.youtube.com/watch?v=abcDEF12345" ? { title: 'Spring "garden" <tour>' } : null
+		);
+		remoteImages.set("https://i.ytimg.com/vi/abcDEF12345/hqdefault.jpg", picture);
+
+		const youtube = await withEnv(S3_ENV, () => api(user.key, "POST", "/videos", { url: "https://youtu.be/abcDEF12345?si=shared" }));
+		assert.equal(youtube.status, 201);
+		const { url, title, imageUrl, html } = youtube.body;
+		assert.equal(url, "https://www.youtube.com/watch?v=abcDEF12345");
+		assert.equal(title, 'Spring "garden" <tour>');
+		const object = s3Objects.at(-1);
+		assert.match(object.Key, new RegExp(`^accounts/${user.accountId}/images/video-abcdef12345-[0-9a-f]{16}\\.jpg$`));
+		assert.equal(imageUrl, `https://cdn.example.com/${object.Key}`);
+		assert.deepEqual(
+			await sharp(object.Body).metadata().then(({ format, width, height }) => ({ format, width, height })),
+			{ format: "jpeg", width: 1280, height: 720 },
+			"the largest picture YouTube has, cropped to the video's shape"
+		);
+		assert.equal(
+			html,
+			`<div data-video=""><a href="${url}"><img src="${imageUrl}" alt="Spring &quot;garden&quot; &lt;tour&gt;" width="600" height="338"></a></div>`
+		);
+		assert.equal((await m.Upload.findOne({ accountId: user.accountId, url: imageUrl }).lean()).contentType, "image/jpeg", "in the library, purged with the account");
+
+		mockService("https://vimeo.com/api/oembed.json", (link) => {
+			const video = link.searchParams.get("url");
+			if (video === "https://vimeo.com/76979871") return { title: "Studio visit", thumbnail_url: "https://i.vimeocdn.com/video/452001751-1280x720" };
+			if (video === "https://vimeo.com/76979872") return { title: "Elsewhere", thumbnail_url: "https://images.example.com/vimeo.jpg" };
+			return null;
+		});
+		remoteImages.set("https://i.vimeocdn.com/video/452001751-1280x720", picture);
+		remoteImages.set("https://images.example.com/vimeo.jpg", picture);
+		const vimeo = await api(user.key, "POST", "/videos", { url: "https://vimeo.com/channels/staffpicks/76979871" });
+		assert.equal(vimeo.status, 201);
+		assert.deepEqual([vimeo.body.url, vimeo.body.title], ["https://vimeo.com/76979871", "Studio visit"]);
+
+		const uploads = await m.Upload.countDocuments({ accountId: user.accountId });
+		assert.match(assertError(await api(user.key, "POST", "/videos", { url: "https://example.com/watch?v=abcDEF12345" }), 400, "validation_failed"), /YouTube or Vimeo/);
+		assert.match(assertError(await api(user.key, "POST", "/videos", { url: "https://youtu.be/privateVid1" }), 400, "validation_failed"), /public or unlisted/);
+		assertError(await api(user.key, "POST", "/videos", { url: "https://vimeo.com/76979872" }), 400, "validation_failed");
+		assert.equal(await m.Upload.countDocuments({ accountId: user.accountId }), uploads, "nothing stored for a link that isn't a video");
 	});
 
 	test("with an S3 bucket, new images go there and are served from its CDN; older ones keep their URL", async () => {

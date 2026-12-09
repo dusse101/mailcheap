@@ -77,12 +77,14 @@ before(async () => {
 		auth: await import("../lib/auth.js"),
 		authRoute: await import("../app/api/auth/[...all]/route.js"),
 		uploadsRoute: await import("../app/api/uploads/route.js"),
+		videosRoute: await import("../app/api/videos/route.js"),
 		mcpRoute: await import("../app/mcp/route.js"),
 		newsletters: await import("../app/(app)/newsletters/actions.js"),
 		campaigns: await import("../app/(app)/campaigns/actions.js"),
 		apiKeys: await import("../app/(app)/api-keys/actions.js"),
 		welcome: await import("../app/welcome/actions.js"),
 		Newsletter: (await import("../models/Newsletter.js")).default,
+		Alert: (await import("../models/Alert.js")).default,
 	};
 });
 
@@ -234,9 +236,11 @@ describe("shared addresses", () => {
 		assert.deepEqual([...dnsRecords.values()].filter(({ name }) => name.endsWith("refused-new.mailcheap.ai")).map(({ id }) => id), ["rec_by_hand"]);
 		assert.equal(state.identities.has(old.domain), false);
 		assert.equal(hasRecordsFor(old.domain), false);
+		const failed = await m.Alert.findOne({ accountId: null, key: new RegExp(`^shared-sender-failed:`) }).lean();
+		assert.ok(failed?.occurrences.some(({ detail }) => detail.includes("refused-new.mailcheap.ai")), "the admins see it on the admin page");
 		assert.ok(
-			platformEmails.some(({ subject, text }) => subject === "[MailCheap] Action needed: Shared address not set up" && text.includes("refused-new.mailcheap.ai")),
-			"the admins hear of it"
+			!platformEmails.some(({ subject, text }) => subject === "[MailCheap] Action needed: Shared address not set up" && text.includes("refused-new.mailcheap.ai")),
+			"a shared address failure stays off email"
 		);
 
 		dnsRecords.delete("rec_by_hand");
@@ -270,6 +274,14 @@ describe("sessions", () => {
 
 		assert.equal((await upload("same-site")).status, 403);
 		assert.equal((await upload("same-origin")).status, 200);
+		const video = (site) =>
+			as(user, () =>
+				m.videosRoute.POST(
+					new Request(`${APP_URL}/api/videos`, { method: "POST", headers: { "content-type": "application/json", "sec-fetch-site": site }, body: JSON.stringify({ url: "https://example.com/" }) })
+				)
+			);
+		assert.equal((await video("same-site")).status, 403);
+		assert.equal((await video("same-origin")).status, 400, "the dashboard's own get to the action, which wants a video's link");
 
 		// Better Auth leaves its origin check off when NODE_ENV is test; production runs it.
 		const context = await (await m.auth.getAuth()).$context;
