@@ -170,10 +170,9 @@ describe("a check during a send", () => {
 		assert.equal(toOwner.subject, "[MailCheap] An issue is in review");
 		assert.match(toOwner.text, /A person at MailCheap takes a look before the rest of “Issue” goes out\. We typically reply within 24 hours/);
 		assert.doesNotMatch(toOwner.text, /opened few/, "never why");
-		const [toAdmins] = emailsSince(before.emails, "admin@example.com");
-		assert.equal(toAdmins.subject, "[MailCheap] Action needed: A send waits for your review");
-		assert.match(toAdmins.text, /Its first readers opened few of its emails/);
-		assert.equal(telegramMessages.length, before.telegram + 1, "and on Telegram");
+		assert.deepEqual(emailsSince(before.emails, "admin@example.com"), [], "the review queue isn't emailed");
+		assert.equal(telegramMessages.length, before.telegram, "nor on Telegram");
+		assert.ok(await m.Alert.exists({ accountId: null, key: `send-review:${id}` }), "on the admin page");
 
 		assert.match((await as(user, () => m.campaigns.resumeCampaign(id))).error, /^In review: a person at MailCheap/);
 		assert.equal((await loadCampaign(user, id)).status, "paused");
@@ -222,7 +221,7 @@ describe("a check during a send", () => {
 		assert.equal(sent, 50, "a batch published before the end sends nothing more");
 	});
 
-	test("with a recheck, a hold only shows on the admin page until it's read again: enough opens let it go on, too few reach Telegram", async () => {
+	test("with a recheck, a hold only shows on the admin page until it's read again: enough opens let it go on, too few stay for the review queue", async () => {
 		standIn({ hold: "send", reason: "Gmail opened 7.3% of its first 300 emails (under 10.0%)" });
 		let release = true;
 		const rechecks = [];
@@ -238,7 +237,7 @@ describe("a check during a send", () => {
 		const { check } = await send(user, id);
 		const before = { emails: platformEmails.length, telegram: telegramMessages.length, jobs: published.length };
 		assert.deepEqual(await withEnv(TELEGRAM, () => runCheck(user, id, check)), { hold: "send", pauseGmail: false, checkAt: null });
-		assert.equal(telegramMessages.length, before.telegram, "no Telegram yet");
+		assert.equal(telegramMessages.length, before.telegram, "no Telegram");
 		assert.deepEqual(emailsSince(before.emails, "admin@example.com"), [], "nor an email");
 		assert.equal(emailsSince(before.emails, "rechecked-send@example.com")[0].subject, "[MailCheap] An issue is in review", "its owner hears of it as before");
 		const waiting = await m.Alert.findOne({ accountId: null, key: `send-review-waiting:${id}` }).lean();
@@ -267,10 +266,10 @@ describe("a check during a send", () => {
 		const later = { emails: platformEmails.length, telegram: telegramMessages.length };
 		assert.deepEqual(await withEnv(TELEGRAM, () => post(m.recheckRoute, job)), { released: false });
 		assert.equal((await loadCampaign(other, otherId)).pauseCode, "send_review", "it still waits");
-		assert.equal(telegramMessages.length, later.telegram + 1, "on Telegram now");
-		const [toAdmins] = emailsSince(later.emails, "admin@example.com");
-		assert.equal(toAdmins.subject, "[MailCheap] Action needed: A send waits for your review");
-		assert.match(toAdmins.text, /Gmail opened 7\.3% of its first 300 emails \(under 10\.0%\)\. Read again, 7\.7% within 6 hours/);
+		assert.equal(telegramMessages.length, later.telegram, "still the review queue, not Telegram");
+		assert.deepEqual(emailsSince(later.emails, "admin@example.com"), [], "nor an email");
+		const stayed = await m.Alert.findOne({ accountId: null, key: `send-review:${otherId}` }).lean();
+		assert.match(stayed.occurrences.at(-1).detail, /Gmail opened 7\.3% of its first 300 emails \(under 10\.0%\)\. Read again, 7\.7% within 6 hours/);
 	});
 
 	test("an account a recheck finds opening enough has all its sends go on, and its owner hears it's back on", async () => {
@@ -356,7 +355,7 @@ describe("a check during a send", () => {
 		assert.equal(toOwner.subject, "[MailCheap] Your sending is in review");
 		assert.match(toOwner.text, /your issues and automations go on as soon as it's approved\. Welcome and confirmation emails keep going out meanwhile, and so do automation emails to people who just signed up on your forms\./);
 		assert.doesNotMatch(toOwner.text, /opened few/);
-		assert.equal(emailsSince(before, "admin@example.com")[0].subject, "[MailCheap] Action needed: An account's sends wait for your review");
+		assert.ok(await m.Alert.exists({ accountId: null, key: `account-review:${user.accountId}` }), "on the admin page, not emailed");
 		const { sendingDomain } = await m.Newsletter.findOne({ accountId: user.accountId, _id: user.newsletterId }).lean();
 		const domain = await m.SenderDomain.findOne({ accountId: user.accountId, domain: sendingDomain }).lean();
 		assert.deepEqual([domain.restartAt.getTime(), domain.restartWhy], [getDayStart(Date.now()).getTime() + DAY_MS, "check"], "its Gmail readers wait for the next day");
@@ -376,6 +375,43 @@ describe("a check during a send", () => {
 		assert.ok(after.holdReleasedAt);
 		assert.equal(emailsSince(released, "held-account@example.com")[0].subject, "[MailCheap] Your sending is back on");
 		assert.deepEqual(await as(admin, () => m.admin.releaseAccountHoldAction(String(user.accountId))), { error: "Nothing waits for a review here" });
+		const cleared = await m.SenderDomain.findOne({ accountId: user.accountId, domain: sendingDomain }).lean();
+		assert.equal(cleared.restartAt, undefined, "clean rates: the opens check's Gmail restart is cleared");
+		assert.equal(cleared.restartCap, undefined);
+		assert.equal(cleared.restartWhy, undefined);
+	});
+
+	test("releasing an account hold keeps the Gmail restart when bounce, complaint or refusal rates aren't clean", async () => {
+		standIn({ hold: "account", reason: "The account's first readers opened few of its emails" });
+		const user = await customer("held-unclean@example.com", { gmail: 100 });
+		const id = await draft(user);
+		const { check } = await send(user, id);
+		await runCheck(user, id, check);
+		const { sendingDomain } = await m.Newsletter.findOne({ accountId: user.accountId, _id: user.newsletterId }).lean();
+		const before = await m.SenderDomain.findOne({ accountId: user.accountId, domain: sendingDomain }).lean();
+		assert.equal(before.restartWhy, "check");
+		const sentAt = new Date();
+		await m.Message.insertMany(
+			Array.from({ length: 100 }, (_, index) => ({
+				accountId: user.accountId,
+				newsletterId: user.newsletterId,
+				campaignId: new mongoose.Types.ObjectId(),
+				contactId: new mongoose.Types.ObjectId(),
+				kind: "campaign",
+				provider: "gmail",
+				email: `unclean-${index}@example.com`,
+				status: "bounced",
+				sentAt,
+				...(index < 20 ? { bouncedAt: sentAt } : {}),
+			}))
+		);
+		assert.deepEqual(await as(admin, () => m.admin.releaseAccountHoldAction(String(user.accountId))), { ok: true, resumed: 1 });
+		const after = await m.SenderDomain.findOne({ accountId: user.accountId, domain: sendingDomain }).lean();
+		assert.deepEqual(
+			[after.restartAt?.getTime(), after.restartCap, after.restartWhy],
+			[before.restartAt.getTime(), before.restartCap, "check"],
+			"unclean bounce rate keeps the low Gmail restart"
+		);
 	});
 
 	test("never holds an account an admin trusts, which lets what waits go on, and only an admin trusts it or stops", async () => {
@@ -572,7 +608,7 @@ describe("a check during a send", () => {
 		assert.ok(account.holdReleasedAt, "what the account sent until now isn't judged again");
 		const notification = await m.Notification.findOne({ accountId: user.accountId, key: `readers-only:${id}` }).lean();
 		assert.equal(notification.title, "Your next issue goes to your readers");
-		assert.equal(notification.body, "The 40 people who haven't opened one of your emails yet get your last-chance email instead: a click on it keeps them.");
+		assert.equal(notification.body, "The 40 people “Issue” reached who haven't opened one of your emails yet get your last-chance email instead: a click on it keeps them.");
 		assert.equal(notification.path, `/newsletters/${user.newsletterId}?next=%2Fnewsletters%2Fcleanup`);
 
 		const next = await draft(user, "Next");
@@ -605,10 +641,10 @@ describe("a check during a send", () => {
 		const notification = await m.Notification.findOne({ accountId: user.accountId, key: `readers-only:${id}` }).lean();
 		assert.equal(
 			notification.body,
-			"The 40 people who haven't opened one of your emails yet get your last-chance email instead: a click on it keeps them."
+			"The 40 people “Issue” reached who haven't opened one of your emails yet get your last-chance email instead: a click on it keeps them."
 		);
 		const alert = await m.Alert.findOne({ accountId: null, key: `readers-only:${id}` }).lean();
-		assert.match(alert.occurrences.at(-1).detail, /and 40 others get the last-chance email\.$/);
+		assert.match(alert.occurrences.at(-1).detail, /It was out: the 40 it reached who aren't readers get the last-chance email at their next issue\.$/);
 
 		const next = await draft(user, "Next");
 		await send(user, next);
@@ -620,6 +656,41 @@ describe("a check during a send", () => {
 		assert.ok(messages.filter(({ email }) => /^never/.test(email)).every(({ kind }) => kind === "campaign"), "the issue, as to anyone new");
 		const never = await m.Contact.find({ accountId: user.accountId, email: /^never/ }).lean();
 		assert.deepEqual([never.length, never.every(({ status, lastChanceAt }) => status === "active" && !lastChanceAt)], [30, true]);
+	});
+
+	test("that goes on to its readers only asks the people it reached: another segment's next issue goes out as usual", async () => {
+		standIn({ hold: "send", reason: "Its first Gmail readers opened few of its emails" });
+		const user = await customer("readers-reached@example.com", { gmail: 60, cold: { others: 40 } });
+		const id = await draft(user, "Sign-ups");
+		const { check } = await send(user, id);
+		const mailedAt = new Date(Date.now() - 3 * DAY_MS);
+		await m.Contact.insertMany(
+			Array.from({ length: 25 }, (_, index) => ({
+				accountId: user.accountId,
+				newsletterId: user.newsletterId,
+				email: `buyer${index}@readers-reached.example.org`,
+				status: "active",
+				subscribedAt: new Date(Date.now() - 20 * DAY_MS),
+				ignoredIssues: 1,
+				lastSentAt: mailedAt,
+				lastIssueAt: mailedAt,
+			}))
+		);
+
+		assert.equal((await runCheck(user, id, check)).readersOnly, true);
+		const notification = await m.Notification.findOne({ accountId: user.accountId, key: `readers-only:${id}` }).lean();
+		assert.match(notification.body, /The 40 people who haven't opened one yet get your last-chance email instead/);
+		const contacts = await m.Contact.find({ accountId: user.accountId, newsletterId: user.newsletterId }).lean();
+		assert.ok(contacts.filter(({ email }) => /^cold/.test(email)).every(({ readersOnlyAt }) => readersOnlyAt), "it reached them");
+		assert.ok(contacts.filter(({ email }) => /^buyer/.test(email)).every(({ readersOnlyAt }) => !readersOnlyAt), "it never went to them");
+
+		const next = await draft(user, "Offer");
+		await send(user, next);
+		const messages = await m.Message.find({ accountId: user.accountId, campaignId: next }).lean();
+		const byKind = (kind) => messages.filter((message) => message.kind === kind);
+		assert.deepEqual([byKind("campaign").length, byKind("last-chance").length], [85, 40]);
+		assert.ok(byKind("last-chance").every(({ email }) => /^cold/.test(email)));
+		assert.equal(byKind("campaign").filter(({ email }) => /^buyer/.test(email)).length, 25, "the offer, not the last-chance email");
 	});
 
 	test("that finds Gmail taking it badly sends its other Gmail readers the next day, from half of what it sent", async () => {

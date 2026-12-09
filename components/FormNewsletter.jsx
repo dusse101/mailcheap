@@ -7,9 +7,9 @@ import { addDefaultAuthor, setDefaultAuthor } from "@/app/(app)/campaigns/action
 import { checkSlug, saveNewsletter, sendWelcomeTest } from "@/app/(app)/newsletters/actions";
 import BarSave from "@/components/BarSave";
 import ButtonCopy from "@/components/ButtonCopy";
-import CardWebsiteDomain, { OWN_DOMAIN_ID } from "@/components/CardWebsiteDomain";
+import CardWebsiteDomain from "@/components/CardWebsiteDomain";
 import DialogSendTest from "@/components/DialogSendTest";
-import EditorEmail from "@/components/EditorEmail";
+import EditorEmail, { ButtonPreview } from "@/components/EditorEmail";
 import InputImage from "@/components/InputImage";
 import LinkHelp from "@/components/LinkHelp";
 import LogoAnalyticsTool from "@/components/LogoAnalyticsTool";
@@ -38,10 +38,11 @@ import {
 	getSlugChanges,
 	getWebsiteAddress,
 } from "@/lib/newsletter-form";
+import { OWN_DOMAIN_ID } from "@/lib/newsletter-sections";
 import { getSlugFormatProblem } from "@/lib/newsletter-settings";
-import { ADD_DOMAIN_PATH, DOMAINS_PATH, MAX_AUTHOR_BIO_LENGTH, MAX_DESCRIPTION_LENGTH } from "@/lib/newsletters";
+import { ADD_DOMAIN_PATH, DOMAINS_PATH } from "@/lib/newsletters";
 import { REVIEW_REPLY } from "@/lib/review-reply";
-import { getSharedAddress } from "@/lib/sender-rules";
+import { DEFAULT_SHARED_LOCAL_PART, getSharedAddress } from "@/lib/sender-rules";
 import { slugify } from "@/lib/slug";
 import { describeTestRecipients } from "@/lib/test-email-rules";
 import { toast } from "@/lib/toast";
@@ -164,8 +165,8 @@ export default function FormNewsletter({
 				/>
 			)}
 			{section === "cleanup" && <SectionCleanup {...form} totals={cleanupTotals} review={signupReviews?.lastChance} />}
-			{section === "website" && (
-				<SectionWebsite
+			{section === "website-settings" && (
+				<SectionWebsiteSettings
 					{...form}
 					sharedDomain={sharedDomain}
 					appUrl={appUrl}
@@ -229,6 +230,7 @@ function SectionGeneral({ draft, setDraft, set, newsletter, sharedDomain, appUrl
 								savedSlug,
 								archiveHost: newsletter.archiveHost,
 								isShared,
+								sharedLocal: draft.sharedLocal,
 								sharedDomain,
 								appUrl,
 							})}
@@ -252,8 +254,8 @@ function SectionGeneral({ draft, setDraft, set, newsletter, sharedDomain, appUrl
 
 function SectionSender({ draft, set, update, newsletter, domains, sharedDomain, fromEmail, defaultPostalAddress, authors }) {
 	const postalAddressRef = useRef(null);
-	const { slug, fromName, fromLocal, fromDomain, postalAddress } = draft;
-	const sharedAddress = sharedDomain ? getSharedAddress(slug || "slug", sharedDomain) : null;
+	const { slug, fromName, fromLocal, fromDomain, sharedLocal, postalAddress } = draft;
+	const sharedAddress = sharedDomain ? getSharedAddress(slug || "slug", sharedDomain, sharedLocal) : null;
 	const isShared = Boolean(sharedDomain) && fromDomain === sharedDomain;
 	const isDomainUnverified = !isShared && domains.some(({ domain, verified }) => domain === fromDomain && !verified);
 	const fromHint = getFromHint({
@@ -277,13 +279,16 @@ function SectionSender({ draft, set, update, newsletter, domains, sharedDomain, 
 				<span className="flex flex-wrap items-center gap-2">
 					<span className="flex items-center gap-2">
 						<Input
-							value={isShared ? sharedAddress.split("@")[0] : fromLocal}
-							readOnly={isShared}
+							value={isShared ? sharedLocal : fromLocal}
 							required
 							aria-label="From email name"
-							placeholder="hi"
-							className={cn("w-32 font-mono", isShared && "text-muted-foreground")}
-							onChange={(event) => set("fromLocal", event.target.value.trim())}
+							placeholder={isShared ? DEFAULT_SHARED_LOCAL_PART : "hi"}
+							className="w-32 font-mono"
+							onChange={(event) => {
+								const value = event.target.value.trim();
+								if (isShared) set("sharedLocal", value.toLowerCase());
+								else set("fromLocal", value);
+							}}
 						/>
 						<span className="text-sm text-muted-foreground">@</span>
 					</span>
@@ -516,6 +521,7 @@ function SectionCleanup({ draft, setDraft, set, newsletter, sender, previewNewsl
 	const { name, isCleanupEnabled, cleanup, lastChanceEdits } = draft;
 	const savedCleanup = getCleanupSettings(newsletter);
 	const [version, setVersion] = useState(0);
+	const [isPreviewOpen, setIsPreviewOpen] = useState(false);
 	const lastChance = useMemo(() => getDraftLastChance({ name, lastChanceEdits }, newsletter), [name, lastChanceEdits, newsletter]);
 	const builtIn = useMemo(() => getBuiltInLastChance({ name }), [name]);
 	const changeLastChance = useCallback(
@@ -589,7 +595,16 @@ function SectionCleanup({ draft, setDraft, set, newsletter, sender, previewNewsl
 				{totals && <CleanupTotals totals={totals} />}
 			</Section>
 			{isCleanupEnabled && (
-				<Section title="Last-chance email" stagger={2}>
+				<Section
+					title="Last-chance email"
+					stagger={2}
+					action={
+						<span className="flex items-center gap-1">
+							{!isSameEmail(lastChance, builtIn) && <ButtonBuiltIn onClick={restoreBuiltIn} isCompact />}
+							<ButtonPreview onClick={() => setIsPreviewOpen(true)} />
+						</span>
+					}
+				>
 					<p className="px-4 py-3 text-sm text-pretty text-muted-foreground">
 						Write it in your own words, or in your readers&apos; language. Keep its button: a click on it keeps them.
 					</p>
@@ -606,7 +621,8 @@ function SectionCleanup({ draft, setDraft, set, newsletter, sender, previewNewsl
 						contactFields={contactFields}
 						action={KEEP_ACTION}
 						isSubjectRequired
-						note={!isSameEmail(lastChance, builtIn) && <ButtonBuiltIn onClick={restoreBuiltIn} />}
+						isPreviewOpen={isPreviewOpen}
+						onPreviewOpenChange={setIsPreviewOpen}
 					/>
 				</Section>
 			)}
@@ -641,18 +657,18 @@ function SectionStoppedDomains({ totals, stagger }) {
 	);
 }
 
-function SectionWebsite({
+// Publish, own domain, analytics and custom code: the Website page (/newsletters/website). Description, socials and
+// signup texts are its editor's.
+function SectionWebsiteSettings({
 	draft,
 	setDraft,
 	set,
-	update,
 	newsletter,
 	sharedDomain,
 	appUrl,
 	hasArchiveHost,
 	websiteDomain,
 	hasSentIssue,
-	discardCount,
 }) {
 	const paywall = usePaywall();
 	const hasPlan = paywall?.hasPlan ?? true;
@@ -689,7 +705,7 @@ function SectionWebsite({
 								<button
 									type="button"
 									onClick={() => paywall.open("website")}
-									className="font-medium text-foreground underline decoration-foreground/30 underline-offset-2 transition-colors duration-150 hover:decoration-foreground"
+									className="cursor-pointer font-medium text-foreground underline decoration-foreground/30 underline-offset-2 transition-colors duration-150 hover:decoration-foreground"
 								>
 									Pick a plan
 								</button>
@@ -725,47 +741,6 @@ function SectionWebsite({
 					stagger={2}
 				/>
 			)}
-			<Section title="Profile" stagger={3}>
-				<Field label="Description" hint="One sentence under the name and in the subscribe popup">
-					<Textarea
-						name="description"
-						value={draft.description}
-						rows={2}
-						maxLength={MAX_DESCRIPTION_LENGTH}
-						placeholder="One idea about building things, every Sunday."
-						onChange={update("description")}
-					/>
-				</Field>
-				<Field label="Author bio" hint="Under your name on the author page">
-					<Input
-						name="authorBio"
-						value={draft.authorBio}
-						maxLength={MAX_AUTHOR_BIO_LENGTH}
-						placeholder="I write about building small software companies."
-						onChange={update("authorBio")}
-					/>
-				</Field>
-				<Field label="Author photo" hint="Square photo on the author page. The newsletter image otherwise.">
-					<InputImage
-						key={discardCount}
-						name="authorImageUrl"
-						defaultValue={draft.authorImageUrl}
-						label="author photo"
-						isCropped
-						onChange={(value) => set("authorImageUrl", value)}
-					/>
-				</Field>
-				<Field label="Social links" hint="One link per line">
-					<Textarea
-						name="socialLinks"
-						value={draft.socialLinks}
-						rows={3}
-						placeholder={"https://x.com/example\nhttps://youtube.com/@example"}
-						className="font-mono text-[13px] leading-6"
-						onChange={update("socialLinks")}
-					/>
-				</Field>
-			</Section>
 			<SectionAnalytics
 				draft={draft}
 				setDraft={setDraft}
@@ -773,7 +748,7 @@ function SectionWebsite({
 				sharedDomain={sharedDomain}
 				hasArchiveHost={hasArchiveHost}
 				websiteDomain={websiteDomain}
-				stagger={4}
+				stagger={hasArchiveHost ? 3 : 2}
 			/>
 		</>
 	);
@@ -928,12 +903,13 @@ export function Section({ title, action, stagger, children }) {
 	);
 }
 
-// Back to the built-in confirmation or last-chance email, which follows the newsletter's name from then on.
-function ButtonBuiltIn({ onClick }) {
+// Back to the built-in confirmation or last-chance email, which follows the newsletter's name from then on. isCompact: in a
+// card's header, where a phone only has room for its icon.
+function ButtonBuiltIn({ onClick, isCompact = false }) {
 	return (
-		<Button type="button" variant="ghost" size="sm" onClick={onClick} className="-ml-2 text-muted-foreground">
+		<Button type="button" variant="ghost" size="sm" onClick={onClick} className={cn("text-muted-foreground", !isCompact && "-ml-2")}>
 			<RotateCcw />
-			Use the built-in email
+			<span className={cn(isCompact && "max-sm:sr-only")}>Use the built-in email</span>
 		</Button>
 	);
 }
