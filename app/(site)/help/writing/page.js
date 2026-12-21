@@ -46,10 +46,12 @@ export default function WritingPage() {
 
 			<h2 id="author">The author</h2>
 			<p>
-				Author, under the preview text, says who wrote the issue: their name, their email and, if you like, their picture. Readers see
-				&ldquo;By&rdquo; and their name, after their picture when they have one, at the top of the email and under the title of the
-				issue&apos;s page on your <Link href={getHelpHref("website", "issue-pages")}>website</Link>. Replies to the issue go to their
-				email, which never shows on the issue or its page.
+				Author, under the preview text, says who wrote the issue: their name, their email and, if you like, their picture, a bio and
+				their own social links. Readers see &ldquo;By&rdquo; and their name, after their picture when they have one, at the top of the
+				email and under the title of the issue&apos;s page on your{" "}
+				<Link href={getHelpHref("website", "issue-pages")}>website</Link>. Replies to the issue go to their email, which never shows
+				on the issue or its page. Their bio and social links show on their author page; the publication&apos;s social links stay on
+				the <LinkApp href="/newsletters/website">Website page</LinkApp>.
 				{getEmailBrand() ? " This server's branded emails leave the name off. Replies still go to the author." : ""}
 			</p>
 			<p>
@@ -87,7 +89,8 @@ export default function WritingPage() {
 				</li>
 				<li>
 					<strong>Slash commands</strong>: type <kbd>/</kbd> on an empty line for text, three heading sizes, bulleted and numbered
-					lists, a quote, a divider, a picture, a <Link href={getHelpHref("writing", "buttons")}>button</Link>, a{" "}
+					lists, a quote, a divider, a picture, a <Link href={getHelpHref("writing", "videos")}>video</Link>, a{" "}
+					<Link href={getHelpHref("writing", "buttons")}>button</Link>, a{" "}
 					<Link href={getHelpHref("writing", "boxes")}>box</Link>, which sets blocks apart on a background, or <Link href={getHelpHref("writing", "html")}>your own HTML</Link>. Under them,
 					Personalize has a <Link href={getHelpHref("writing", "sections")}>section for some readers</Link>, then the{" "}
 					<Link href={getHelpHref("writing", "first-name")}>first name and your own fields</Link>, and Add a field to make a new one
@@ -105,7 +108,7 @@ export default function WritingPage() {
 			</ul>
 			<FigureHelp
 				src="/help/writing/slash-menu.webp"
-				alt="The slash menu under a paragraph: text, three headings, bullets, numbers, a quote, a divider, an image, a button, a box and HTML, then a section and the contact fields, with Add a field."
+				alt="The slash menu under a paragraph, five blocks a row: text, three headings and a quote, then bullets, numbers, a divider, an image and a video, then a button, a box and HTML, and under them a section and the contact fields, with Add a field."
 				caption="The slash menu"
 			/>
 
@@ -130,6 +133,19 @@ export default function WritingPage() {
 				engines reading your website. Click Alt and type it: it saves as you type, and <kbd>Enter</kbd> closes it. The Alt button
 				stays highlighted once a picture has one.
 			</p>
+
+			<h2 id="videos">Videos</h2>
+			<p>
+				Type <kbd>/</kbd> and pick Video, paste a YouTube or Vimeo link and press <kbd>Enter</kbd>: the video&apos;s picture comes in
+				with a play button on it, the way inboxes show videos, and its title as its alt text. Readers click it to watch the video on
+				YouTube or Vimeo, in your emails and on your website, and the click counts in the issue&apos;s report like any link. The video
+				needs to be public or unlisted. Point at it or click it for Change link and Delete; its size stays the one emails use.
+			</p>
+			<FigureHelp
+				src="/help/writing/video.webp"
+				alt="A video in the editor between two paragraphs: its picture with a round play button in the middle."
+				caption="A video in an issue"
+			/>
 
 			<h2 id="buttons">Buttons</h2>
 			<p>

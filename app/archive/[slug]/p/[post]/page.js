@@ -10,9 +10,9 @@ import PitchSubscribe from "@/components/PitchSubscribe";
 import ScriptJsonLd from "@/components/ScriptJsonLd";
 import TrackView from "@/components/TrackView";
 import TriggerSubscribe from "@/components/TriggerSubscribe";
-import { getArchiveAuthor } from "@/lib/archive-author";
+import { loadArchiveAuthor } from "@/lib/archive-author";
 import { renderIssueBody } from "@/lib/archive-content";
-import { countReaders, getArchiveIssue, getArchiveNewsletter, listArchiveIssues } from "@/lib/archive-data";
+import { countReaders, getArchiveIssue, getArchiveNewsletter, listArchiveIssues, toSubscribePitch } from "@/lib/archive-data";
 import { getArchiveUrls } from "@/lib/archive-hosts";
 import { getExternalIssueUrl } from "@/lib/external-site";
 import { getIssueDate } from "@/lib/archive-issues";
@@ -29,18 +29,20 @@ async function getIssuePage(params) {
 	const { slug, post } = await params;
 	const newsletter = await getArchiveNewsletter(slug);
 	const issue = newsletter && (await getArchiveIssue(newsletter, post));
-	return issue ? { newsletter, issue } : null;
+	if (!issue) return null;
+	const author = await loadArchiveAuthor(newsletter);
+	return { newsletter, issue, author };
 }
 
 export async function generateMetadata({ params }) {
 	const page = await getIssuePage(params);
-	return page ? getIssueSeo(page.newsletter, page.issue).metadata : {};
+	return page ? getIssueSeo(page.newsletter, page.issue, undefined, page.author).metadata : {};
 }
 
 export default async function IssuePage({ params }) {
 	const page = await getIssuePage(params);
 	if (!page) notFound();
-	const { newsletter, issue } = page;
+	const { newsletter, issue, author } = page;
 	// Read on its own website (lib/external-site.js): each issue points to its page there.
 	const externalUrl = getExternalIssueUrl(newsletter, issue.archiveSlug);
 	if (externalUrl) redirect(externalUrl);
@@ -53,17 +55,11 @@ export default async function IssuePage({ params }) {
 	const body = renderIssueBody(issue);
 	const date = getIssueDate(issue);
 	const views = issue.webViews ?? 0;
-	const author = getArchiveAuthor(newsletter);
-	const pitch = {
-		name: newsletter.name,
-		slug: newsletter.slug,
-		imageUrl: newsletter.imageUrl,
-		description: newsletter.description,
-	};
+	const pitch = toSubscribePitch(newsletter);
 
 	return (
 		<>
-			<ScriptJsonLd data={getIssueSeo(newsletter, issue).jsonLd} />
+			<ScriptJsonLd data={getIssueSeo(newsletter, issue, undefined, author).jsonLd} />
 			<article className="mx-auto max-w-2xl px-5 pt-12 sm:pt-16">
 				<header className="animate-enter">
 					<h1 className="text-4xl font-theme-heading text-balance sm:text-[2.75rem] sm:leading-[1.1]">

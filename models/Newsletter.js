@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { accountScoped } from "../lib/account-scope.js";
 import { contentReviewSchema } from "../lib/content-review-schema.js";
+import { READER_TEXT_KEYS } from "../lib/reader-texts.js";
 import { SENDER_REVIEW_STATUSES } from "../lib/sender-review-codes.js";
 import { SUMMARY_FREQUENCIES } from "../lib/summary.js";
 
@@ -103,8 +104,10 @@ const newsletterSchema = new mongoose.Schema(
 		// The IANA time zone its last issue was scheduled in, which the dashboard schedules its next one in.
 		timeZone: { type: String },
 		description: { type: String, trim: true },
+		// https:// links on the website and in email footers (the publication's), not an author's own (models/Author.js).
 		socialLinks: [{ type: String, trim: true }],
-		// The archive's author page; the author's name is fromName.
+		// Kept for newsletters that set a bio or photo before authors had them (lib/authors.js migrateNewsletterAuthor):
+		// the archive still reads them until the default author has its own.
 		author: {
 			bio: { type: String, trim: true },
 			imageUrl: { type: String, trim: true },
@@ -117,6 +120,8 @@ const newsletterSchema = new mongoose.Schema(
 		},
 		// Its own HTML for the head of its website's pages, only ever sent on its own domain (lib/website-code.js).
 		customCode: { type: String },
+		// What readers read as they sign up, in its owner's words; null is MailCheap's (lib/reader-texts.js).
+		texts: Object.fromEntries(READER_TEXT_KEYS.map((key) => [key, { type: String, trim: true }])),
 		// New signups get an email with a link and only join once they click it (confirmed opt-in).
 		requireConfirmation: { type: Boolean, default: false },
 		// Checked when an issue is sent (lib/cleanup.js). Empty numbers use the newsletter's defaults.
@@ -125,8 +130,8 @@ const newsletterSchema = new mongoose.Schema(
 			issues: { type: Number, min: 1 },
 			days: { type: Number, min: 1 },
 		},
-		// When a send went on to its readers only (lib/sending.js narrowSend): the list cleanup sends everyone it emailed who
-		// joined before it and isn't one the last-chance email instead of their next issue. Out of cleanup, which its settings replace.
+		// When a send last went on to its readers only (lib/sending.js narrowSend), which happens once in READERS_ONLY_DAYS (lib/cleanup.js).
+		// Out of cleanup, which its settings replace.
 		readersOnlyAt: { type: Date },
 		// Its own emails (lib/newsletter-emails.js), each written in the editor (format rich, in html) or in Markdown, as
 		// they were before it and as the API takes them.
