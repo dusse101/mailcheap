@@ -8,6 +8,7 @@ import { hasPublishedIssue } from "@/lib/archive-data";
 import { getArchiveUrls } from "@/lib/archive-hosts";
 import { verifyConfirmToken } from "@/lib/confirmation";
 import { connectDb } from "@/lib/db";
+import { getTextDirection, getTexts, readLanguage } from "@/lib/languages";
 import { brandTitle, getPublicBrand } from "@/lib/public-brand";
 import { findOpenNewsletter } from "@/lib/public-newsletters";
 import { markConfirmOpened } from "@/lib/signup-funnel";
@@ -40,9 +41,14 @@ export default async function ConfirmPage({ searchParams }) {
 		}
 		return outcome === "closed" ? <PageBrandConfirmClosed brand={brand} /> : <PageBrandConfirmInvalid brand={brand} />;
 	}
+	const texts = getTexts(newsletter?.language);
 
 	return (
-		<main className="flex min-h-dvh items-center justify-center bg-background px-4 py-16">
+		<main
+			lang={readLanguage(newsletter?.language)}
+			dir={getTextDirection(newsletter)}
+			className="flex min-h-dvh items-center justify-center bg-background px-4 py-16"
+		>
 			<StyleTheme theme={newsletter?.theme} />
 			{newsletter ? (
 				<FormConfirm
@@ -51,10 +57,11 @@ export default async function ConfirmPage({ searchParams }) {
 					fromName={newsletter.fromName}
 					fromEmail={newsletter.fromEmail}
 					archiveUrl={newsletter.isArchiveLive ? getArchiveUrls(newsletter).siteIndex : null}
+					texts={texts}
 				/>
 			) : (
-				<CardNotice icon={Link2Off} title="This link doesn't work">
-					It may be older than 30 days. Sign up again and use the newest confirmation email.
+				<CardNotice icon={Link2Off} title={texts.linkBroken}>
+					{texts.confirmExpired}
 				</CardNotice>
 			)}
 		</main>

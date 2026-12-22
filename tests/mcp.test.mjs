@@ -189,6 +189,7 @@ describe("tools", () => {
 		const { body } = await mcp(owner.fullKey, "tools/list");
 		const tools = new Map(body.result.tools.map((tool) => [tool.name, tool]));
 		assert.deepEqual([...tools.keys()].sort(), m.registry.ACTIONS.map(({ name }) => name).sort());
+		assert.doesNotMatch(JSON.stringify(body.result.tools), /internalName/);
 
 		const send = tools.get("send_campaign");
 		assert.deepEqual(send.annotations, {
@@ -229,6 +230,26 @@ describe("tools", () => {
 		}
 	});
 
+	test("OpenAI's clients get plan errors without a pointer to buying a plan, wherever they are in the output", async () => {
+		const { toOpenAiOutput } = await import("../lib/mcp/server.js");
+		const output = toOpenAiOutput({
+			id: "c1",
+			sendProblem: { code: "plan_limit_emails", message: "This send needs 1,200 emails and your plan has 300 left this month. Upgrade to send." },
+			list: [{ code: "subscription_required", message: "Pick a plan to send" }, { code: "conflict", message: "Already sent" }],
+			sentAt: null,
+		});
+		assert.deepEqual(output, {
+			id: "c1",
+			sendProblem: { code: "plan_limit_emails", message: "This needs more emails than the plan has left this month" },
+			list: [{ code: "subscription_required", message: "The account has no active plan" }, { code: "conflict", message: "Already sent" }],
+			sentAt: null,
+		});
+		assert.deepEqual(toOpenAiOutput({ code: "plan_limit_subscribers", message: "You have 3 subscribers and your plan allows 2. Upgrade to send." }), {
+			code: "plan_limit_subscribers",
+			message: "The account has more active subscribers than its plan allows",
+		});
+	});
+
 	test("a call runs in the key's account and answers structured content", async () => {
 		const result = await callTool(owner.fullKey, "list_newsletters");
 		assert.equal(result.isError, undefined);
@@ -242,6 +263,14 @@ describe("tools", () => {
 		assert.equal(draft.structuredContent.sendProblem, null);
 		const stored = await m.Campaign.findOne({ accountId: owner.accountId, _id: draft.structuredContent.id }).lean();
 		assert.equal(stored.markdown, "# Hello\n\nFrom MCP.");
+
+		const id = draft.structuredContent.id;
+		assert.deepEqual(await as(owner, () => m.campaigns.setCampaignInternalName(id, "PrivateLabel")), { ok: true });
+		const detail = await callTool(owner.fullKey, "get_campaign", { id });
+		const list = await callTool(owner.fullKey, "list_campaigns");
+		assert.equal(detail.structuredContent.subject, "From an agent");
+		assert.equal(list.structuredContent.campaigns[0].subject, "From an agent");
+		assert.doesNotMatch(JSON.stringify([detail, list]), /internalName|PrivateLabel/i);
 	});
 
 	test("failures come back as error results with the API's codes", async () => {

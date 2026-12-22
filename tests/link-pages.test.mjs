@@ -7,6 +7,7 @@ import FormKeep from "../components/FormKeep.jsx";
 import { createConfirmToken } from "../lib/confirmation.js";
 import { createKeepToken } from "../lib/last-chance.js";
 import { describeOrigin, isFromPage, postLinkToken } from "../lib/link-pages.js";
+import { getTexts } from "../lib/languages.js";
 import { activate, addAuthor, addLiveWebsiteDomain, as, catchRedirect, confirmFromPage, form, keepFromForm, signIn, startTestApp } from "./helpers/app.mjs";
 
 // The confirmation's and the last chance's pages post their link's token from their script to their route
@@ -62,7 +63,7 @@ describe("a post from the page", () => {
 
 	// Fork: the keep page never keeps by itself, so link scanners can't keep anyone. Only its button posts.
 	test("the keep page only keeps from its button, a form post to /api/keep", async () => {
-		const html = renderToStaticMarkup(createElement(FormKeep, { token: "abc", newsletterName: "Field notes" }));
+		const html = renderToStaticMarkup(createElement(FormKeep, { token: "abc", newsletterName: "Field notes", texts: getTexts("en") }));
 		const form = html.match(/<form[^>]*>/)?.[0] ?? "";
 		assert.match(form, /action="\/api\/keep"/);
 		assert.match(form, /method="post"/);

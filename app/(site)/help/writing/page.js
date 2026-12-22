@@ -11,7 +11,13 @@ import { MAX_PRINTED_TEXT } from "@/lib/plain-values";
 import { getSignupScale } from "@/lib/plans";
 import { UNSUBSCRIBE_PLACEHOLDER } from "@/lib/render-email";
 import { MAX_SECTION_GROUPS, MAX_SECTIONS } from "@/lib/sections";
-import { MAX_TEST_RECIPIENTS, OUTSIDE_TEST_ADDRESSES_PER_DAY, TESTS_PER_OUTSIDE_ADDRESS_PER_DAY } from "@/lib/test-email-rules";
+import {
+	MAX_TEST_RECIPIENTS,
+	OUTSIDE_TEST_ADDRESSES_PER_DAY,
+	TESTS_PER_FREE_ACCOUNT_PER_DAY,
+	TESTS_PER_OUTSIDE_ADDRESS_PER_DAY,
+	TESTS_PER_PAID_ACCOUNT_PER_DAY,
+} from "@/lib/test-email-rules";
 
 export const metadata = getHelpPageMetadata("writing");
 
@@ -37,8 +43,7 @@ export default function WritingPage() {
 			</p>
 			<p>
 				Once you have a campaign, New asks how to start: Blank, or Copy a campaign, which lists your campaigns, sent or not. The one
-				you pick opens as a new draft with its subject, followed by (copy), its preview text, its content and its author. The campaign
-				you copied stays as it is.
+				you pick opens as a new draft with the same subject, preview text, content and author. The campaign you copied stays as it is.
 			</p>
 			<p>
 				The preview text is what inboxes show after the subject. Without one, they show your issue&apos;s first words.
@@ -429,19 +434,45 @@ export default function WritingPage() {
 				caption="A test email, sent as one of your contacts"
 			/>
 			<p>
-				Nobody else gets it, and its unsubscribe link unsubscribes nobody.{isCloud() && " Each address counts toward your plan's emails."}{" "}
-				Your team&apos;s addresses, yours and those of the people who joined the newsletter&apos;s{" "}
-				<Link href={getHelpHref("team")}>team</Link>, get tests whenever you want. Members send tests to them, and admins to anyone
-				else too, up to {formatNumber(OUTSIDE_TEST_ADDRESSES_PER_DAY * getSignupScale(null))} addresses outside the team a day
-				{isCloud() && " on Starter, more on bigger plans"}, each getting {TESTS_PER_OUTSIDE_ADDRESS_PER_DAY} a day at most. An address
+				Nobody else gets it, and its unsubscribe link unsubscribes nobody. Every test is checked like a send: content that can&apos;t go
+				out is refused. Until MailCheap has <Link href={getHelpHref("sending", "newsletter-review")}>approved who sends your newsletter</Link>,
+				tests go only to your own email and to people who joined its <Link href={getHelpHref("team")}>team</Link>. Without a plan you can
+				send {TESTS_PER_FREE_ACCOUNT_PER_DAY} a day
+				{isCloud() && (
+					<>
+						{" "}
+						(
+						<LinkApp href="/billing?plans=open">pick a plan</LinkApp> to send more)
+					</>
+				)}
+				; with a plan, {TESTS_PER_PAID_ACCOUNT_PER_DAY} a day
+				{isCloud() && ", and each address counts toward the plan's emails"}. Once the newsletter is approved, your team&apos;s addresses
+				get tests whenever you want within that cap. Members send tests to them, and admins to anyone else too, up to{" "}
+				{formatNumber(OUTSIDE_TEST_ADDRESSES_PER_DAY * getSignupScale(null))} addresses outside the team a day
+				{isCloud() && " on Starter, more on bigger plans"}, each getting {TESTS_PER_OUTSIDE_ADDRESS_PER_DAY} a day at most.
+				Campaign, welcome and automation tests share that limit over the last 24 hours. An address
 				that unsubscribed from your newsletter, bounced or complained doesn&apos;t get tests. The review step reminds you when you
 				haven&apos;t sent one.{" "}
 				<Link href={getHelpHref("deliverability", "inbox")}>Reaching the inbox</Link>
 			</p>
 
+			<h2 id="internal-name">Internal campaign names</h2>
+			<p>
+				To tell campaigns with the same subject apart, open the editor&apos;s <strong>⋯</strong> menu and choose <strong>Set internal name</strong>.
+				You and your team see this name in <LinkApp href="/campaigns">Campaigns</LinkApp> and on the <LinkApp href="/">overview</LinkApp>.
+				Readers never see it in their inbox or on your website. Clear the name and save to show the subject again.
+			</p>
+			<FigureHelp
+				src="/help/writing/internal-name.webp"
+				alt="The Set internal name dialog in the campaign editor."
+				caption="Give a draft a name your team recognizes while keeping the subject for readers."
+			/>
+
 			<h2 id="other">Duplicate, discard and HTML</h2>
 			<p>
-				The <strong>⋯</strong> menu also duplicates a campaign into a new draft, or discards a draft. A sent campaign can&apos;t be
+				The <strong>⋯</strong> menu also duplicates a campaign into a new draft or discards a draft. A copy keeps the original
+				subject and adds (copy) to its internal name. Owners and newsletter admins
+				can also discard a scheduled issue{isCloud() && <> or <Link href={getHelpHref("sending", "discard")}>an issue held for review before sending</Link></>}. A sent campaign can&apos;t be
 				changed, but it can come off your website.{" "}
 				<Link href={getHelpHref("website", "remove-issue")}>Removing an issue</Link>
 			</p>
