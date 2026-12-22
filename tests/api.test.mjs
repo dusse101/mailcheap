@@ -447,6 +447,36 @@ describe("errors", () => {
 		assert.equal((await m.Campaign.findOne({ accountId: user.accountId, _id: deleted }).lean()).status, "canceled", "kept in the database");
 	});
 
+	test("DELETE allows review holds before audience selection only, without making them editable", async () => {
+		const user = await customer("delete-hold@example.com");
+		const scope = { accountId: user.accountId, newsletterId: user.newsletterId };
+		const held = (fields) => m.Campaign.create({ ...scope, status: "paused", pauseCode: "sender_rejected", ...fields });
+		const remove = (campaign) => api(user.key, "DELETE", `/campaigns/${campaign.id}`);
+		for (const fields of [
+			{ status: "sending" }, { startedAt: new Date() }, { sentAt: new Date() }, { stats: { sent: 1 } },
+			{ stats: { recipients: 1 } }, { lastChance: { sent: 1 } }, { lastChance: { recipients: 1 } },
+			...[null, "account_review", "send_review", "high_rates", "first_send_slice", "rate_limited", "provider_hold", "account_blocked", "unknown"].map((pauseCode) => ({ pauseCode })),
+		]) {
+			assertError(await remove(await held(fields)), 409, "conflict");
+		}
+		for (const kind of ["campaign", "last-chance", "test"]) {
+			const issue = await held({ scheduledAt: new Date(), scheduleClaimedAt: new Date() });
+			await m.Message.create({ ...scope, campaignId: issue._id, kind, email: "reader@example.com", status: "queued" });
+			const path = `/campaigns/${issue.id}`;
+			assertError(await api(user.key, "PATCH", path, { subject: "Change" }), 409, "conflict");
+			if (kind !== "test") {
+				assertError(await remove(issue), 409, "conflict");
+				continue;
+			}
+			assert.deepEqual((await remove(issue)).body, { id: issue.id, deleted: true });
+			assertError(await api(user.key, "GET", path), 404, "not_found");
+			assert.ok(!(await api(user.key, "GET", "/campaigns")).body.campaigns.some(({ id }) => id === issue.id));
+			const stored = await m.Campaign.findOne({ ...scope, _id: issue._id }).lean();
+			assert.ok(stored.discarded.apiKeyId);
+			assert.ok(!stored.scheduledAt && !stored.scheduleClaimedAt);
+		}
+	});
+
 	test("each key has its own rate limit per action, and its account the same one across all its keys", async () => {
 		const user = await customer("limits@example.com");
 		for (let index = 0; index < 10; index += 1) {
@@ -566,6 +596,34 @@ describe("sending through the API", () => {
 		const later = new Date(Date.now() + 3_600_000).toISOString();
 		assertError(await api(user.key, "POST", `/campaigns/${id}/schedule`, { scheduledAt: later }), 403, "account_blocked");
 		assert.equal(await m.Message.countDocuments({ accountId: user.accountId, campaignId: id }), 0, "nothing was queued");
+	});
+
+	test("a dashboard name stays out of the API, previews, tests and deliveries", async () => {
+		const user = await customer("campaign-name@example.com");
+		await importReaders(user, 1);
+		const id = await draft(user);
+		const path = `/campaigns/${id}`;
+		const before = sesEmails.length;
+		assert.deepEqual(await as(user, () => m.campaigns.setCampaignInternalName(id, "PrivateLabel")), { ok: true });
+
+		const updated = await api(user.key, "PATCH", path, { internalName: "Overwritten", previewText: "Next week" });
+		assert.equal(updated.body.previewText, "Next week");
+		const stored = await m.Campaign.findOne({ accountId: user.accountId, _id: id }).select("+internalName").lean();
+		assert.equal(stored.internalName, "PrivateLabel");
+		const list = await api(user.key, "GET", "/campaigns");
+		const detail = await api(user.key, "GET", path);
+		const preview = await api(user.key, "GET", `${path}/preview`);
+		const copy = await api(user.key, "POST", `${path}/duplicate`);
+		for (const campaign of [list.body.campaigns[0], detail.body, preview.body, copy.body]) assert.equal(campaign.subject, "Issue");
+		const sample = await api(user.key, "POST", `${path}/test`);
+		const send = await api(user.key, "POST", `${path}/send`);
+		await runJobs();
+		const report = await api(user.key, "GET", `${path}/report`);
+		assert.equal(report.body.campaign.stats.sent, 1);
+		const emails = sesEmails.slice(before);
+		assert.deepEqual(emails.map(({ subject }) => subject), ["[Test] Issue", "Issue"]);
+		const answers = [updated, list, detail, preview, copy, sample, send, report].map(({ body }) => body);
+		assert.doesNotMatch(JSON.stringify([answers, emails]), /internalName|PrivateLabel/i);
 	});
 
 	test("sending twice answers conflict and sends nothing more", async () => {

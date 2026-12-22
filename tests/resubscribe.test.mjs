@@ -224,8 +224,8 @@ describe("signing up again after leaving", () => {
 		for (let attempt = 0; attempt < 4; attempt++) {
 			const again = await signUp(user, "victim@example.org", { resubscribe: true, consent: true });
 			assert.equal(again.body.status, "pending");
+			await flushAfter();
 		}
-		await flushAfter();
 		assert.deepEqual(confirmationsSince(before), ["victim@example.org"], "one confirmation email at most");
 		const contact = await findContact(user, "victim@example.org");
 		assert.equal(contact.status, "pending");

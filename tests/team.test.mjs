@@ -239,6 +239,7 @@ describe("a member", () => {
 
 	test("writes drafts and adds contacts", async () => {
 		ids.miaDraft = await createCampaign(mia, ids.first, "Mia's draft");
+		assert.deepEqual(await as(mia, () => m.campaigns.setCampaignInternalName(ids.miaDraft, "Mia's notes")), { ok: true });
 		const draft = await m.Campaign.findOne({ accountId: owner.accountId, _id: ids.miaDraft }).lean();
 		assert.equal(String(draft.newsletterId), ids.first);
 		const added = await as(mia, () => m.contacts.addContact(null, form({ newsletterId: ids.first, email: "fan@example.org", consent: "on" })));
@@ -300,6 +301,7 @@ describe("a member", () => {
 	test("never reaches the owner's other newsletter, by action or by page", async () => {
 		const secondPage = { subject: "Hijacked", previewText: "", body: "<p>x</p>" };
 		assert.equal((await as(mia, () => m.campaigns.saveCampaign(ids.secondCampaign, secondPage))).error, "Campaign not found");
+		assert.equal((await as(mia, () => m.campaigns.setCampaignInternalName(ids.secondCampaign, "Hijacked"))).error, "Campaign not found");
 		assert.deepEqual(await as(mia, () => m.campaigns.createCampaign(ids.second)), { error: "Newsletter not found" });
 		assert.deepEqual(
 			await as(mia, () => m.contacts.addContact(null, form({ newsletterId: ids.second, email: "intruder@example.org", consent: "on" }))),
@@ -321,6 +323,18 @@ describe("a member", () => {
 		assert.equal(await as(mia, () => catchRedirect(m.domainsPage())), "/");
 	});
 
+	test("only an admin of the right newsletter can discard its review holds", async () => {
+		const createHeld = (newsletterId) => m.Campaign.create({ accountId: owner.accountId, newsletterId, status: "paused", pauseCode: "sender_rejected" });
+		const held = await createHeld(ids.first);
+		const other = await createHeld(ids.second);
+		assert.match((await as(mia, () => m.campaigns.discardCampaign(held.id))).error, /admins/);
+		assert.match((await as(adam, () => m.campaigns.discardCampaign(other.id))).error, /not found/);
+		assert.deepEqual(await as(adam, () => m.campaigns.discardCampaign(held.id)), { ok: true });
+		const canceled = await m.Campaign.findOne({ accountId: owner.accountId, _id: held._id }).lean();
+		assert.equal(String(canceled.discarded.userId), String(adam.userId));
+		assert.equal(await as(adam, () => catchNotFound(m.campaignPage(page(held.id)))), true);
+	});
+
 	test("edits drafts only: a scheduled issue goes out as an admin left it", async () => {
 		await m.Campaign.updateOne(
 			{ accountId: owner.accountId, _id: ids.miaDraft },
@@ -328,6 +342,8 @@ describe("a member", () => {
 		);
 		const edit = await as(mia, () => m.campaigns.saveCampaign(ids.miaDraft, { subject: "Changed", previewText: "", body: "<p>x</p>" }));
 		assert.match(edit.error, /admins can change a campaign once it's scheduled/);
+		assert.match((await as(mia, () => m.campaigns.setCampaignInternalName(ids.miaDraft, "Too late"))).error, /admins/);
+		assert.deepEqual(await as(owner, () => m.campaigns.setCampaignInternalName(ids.miaDraft, "Scheduled issue")), { ok: true });
 		assert.match((await as(mia, () => m.campaigns.discardCampaign(ids.miaDraft))).error, /admins/);
 		assert.equal((await m.Campaign.findOne({ accountId: owner.accountId, _id: ids.miaDraft }).lean()).subject, "Mia's draft");
 	});

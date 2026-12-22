@@ -19,6 +19,7 @@ before(async () => {
 		Contact: (await import("../models/Contact.js")).default,
 		MailDomain: (await import("../models/MailDomain.js")).default,
 		DomainList: (await import("../models/DomainList.js")).default,
+		Suppression: (await import("../models/Suppression.js")).default,
 	};
 });
 
@@ -61,7 +62,7 @@ test("a domain without mail stops its contacts after two answers a day apart, an
 
 	const first = await run({ now: start, checkDomain });
 	assert.deepEqual([...asked].sort(), ["alive.example", "dead.example", "flaky.example"], "Gmail is never looked up");
-	assert.deepEqual(first.stopped, { noMailServer: 0, spamDomain: 0 }, "one answer never stops anyone");
+	assert.deepEqual(first.stopped, { noMailServer: 0, spamDomain: 0, misspelled: 0 }, "one answer never stops anyone");
 	assert.equal((await contact("a@dead.example")).status, "active");
 
 	await run({ now: new Date(+start + 12 * HOUR_MS), checkDomain });
@@ -142,6 +143,45 @@ test("spam domains stop at once when that list is on, and come back when the lis
 	assert.equal((await contact("bot@spammy.example")).status, "active");
 });
 
+test("its scans of every account's contacts read a secondary, so they don't hold up the app on the primary", async () => {
+	await addContacts([["bot@spammy.example"], ["reader@company.example"]]);
+	const { checkDomain } = dns({});
+	const exec = mongoose.Aggregate.prototype.exec;
+	const scans = [];
+	mongoose.Aggregate.prototype.exec = function (...args) {
+		if (this.model()?.modelName === "Contact") scans.push(this.options.readPreference);
+		return exec.apply(this, args);
+	};
+	try {
+		assert.equal((await run({ lists: { spam: new Set(["spammy.example"]) }, checkDomain })).stopped.spamDomain, 1);
+		assert.equal((await run({ lists: { spam: new Set(["other-spam.example"]) }, checkDomain })).restored.spamDomain, 1);
+	} finally {
+		mongoose.Aggregate.prototype.exec = exec;
+	}
+	assert.ok(scans.length >= 4, `listed, found, delisted and found again: ${scans.length}`);
+	assert.deepEqual(new Set(scans.map((read) => `${read?.mode} ${read?.maxStalenessSeconds}`)), new Set(["secondaryPreferred 90"]));
+});
+
+test("a reader on a spam domain who opens between the scan and the stop isn't stopped", async () => {
+	await addContacts([["bot@spammy.example"], ["reader@spammy.example"]]);
+	const { checkDomain } = dns({});
+	const exec = mongoose.Aggregate.prototype.exec;
+	mongoose.Aggregate.prototype.exec = async function (...args) {
+		const rows = await exec.apply(this, args);
+		if (rows.some?.(({ email }) => email === "reader@spammy.example")) {
+			await m.Contact.updateOne({ email: "reader@spammy.example" }, { $set: { lastOpenAt: new Date() } }).setOptions({ crossAccount: true });
+		}
+		return rows;
+	};
+	try {
+		assert.equal((await run({ lists: { spam: new Set(["spammy.example"]) }, checkDomain })).stopped.spamDomain, 1);
+	} finally {
+		mongoose.Aggregate.prototype.exec = exec;
+	}
+	assert.equal((await contact("bot@spammy.example")).status, "bounced");
+	assert.equal((await contact("reader@spammy.example")).status, "active");
+});
+
 test("a spam domain never stops a contact who opened, clicked, or read on the platform they came from", async () => {
 	const { accountId } = await addContacts([["bot@spammy.example"], ["opener@spammy.example"], ["clicker@spammy.example"], ["imported@spammy.example"]]);
 	const scope = { accountId };
@@ -159,6 +199,28 @@ test("a spam domain never stops a contact who opened, clicked, or read on the pl
 	for (const email of ["opener@spammy.example", "clicker@spammy.example", "imported@spammy.example"]) {
 		assert.equal((await contact(email)).status, "active", email);
 	}
+});
+
+test("contacts on a misspelled domain bounce for good, unless they ever opened or clicked, and the domain isn't looked up", async () => {
+	const { accountId } = await addContacts([["sam@ickoud.com"], ["lee@gmailm.com", "dormant"], ["reader@ickoud.com"], ["kim@gmail.clm"], ["ana@icloud.com"]]);
+	await m.Contact.updateOne({ accountId, email: "reader@ickoud.com" }, { $set: { lastOpenAt: new Date() } });
+	const { asked, checkDomain } = dns({});
+
+	const dry = await run({ dryRun: true, checkDomain });
+	assert.equal(dry.stopped.misspelled, 3, "a dry run counts the same contacts");
+	assert.equal((await contact("sam@ickoud.com")).status, "active");
+
+	asked.length = 0;
+	const report = await run({ checkDomain });
+	assert.equal(report.stopped.misspelled, 3);
+	for (const email of ["sam@ickoud.com", "lee@gmailm.com", "kim@gmail.clm"]) {
+		assert.equal((await contact(email)).status, "bounced", email);
+		assert.ok(await m.Suppression.exists({ accountId, email, reason: "bounce", detail: "misspelled domain" }), email);
+	}
+	assert.equal((await contact("reader@ickoud.com")).status, "active", "someone reads there");
+	assert.equal((await contact("ana@icloud.com")).status, "active");
+	assert.deepEqual(asked, [], "misspelled domains aren't looked up, and big providers never are");
+	assert.equal((await run({ checkDomain })).stopped.misspelled, 0, "once");
 });
 
 test("a stopped contact's status can't be changed by hand, with its reason", async () => {

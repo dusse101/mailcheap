@@ -33,8 +33,8 @@ const messageSchema = new mongoose.Schema(
 		cycleAt: { type: Date },
 		// Fork: failed sends of a confirmation reminder. It stops after a few (lib/confirmation-reminder-rules.js).
 		attempts: { type: Number },
-		// The contact signed up through a form in the last LIMITS.signupDays (lib/config.js): its complaint or spam trap only
-		// pauses.
+		// The contact signed up through a form in the last LIMITS.signupDays (lib/config.js): its complaint or spam trap, or
+		// the bounce of its welcome or confirmation email, only pauses.
 		recentSignup: { type: Boolean },
 		// Gmail first deferred it to rate limit its domain (lib/send-backoff.js).
 		rateLimitedAt: { type: Date },

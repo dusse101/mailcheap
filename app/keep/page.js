@@ -7,6 +7,7 @@ import StyleTheme from "@/components/StyleTheme";
 import { getArchiveUrls } from "@/lib/archive-hosts";
 import { getLastSignOfLife } from "@/lib/cleanup";
 import { connectDb } from "@/lib/db";
+import { getTextDirection, getTexts, readLanguage } from "@/lib/languages";
 import { verifyKeepToken } from "@/lib/last-chance";
 import { brandTitle, getPublicBrand } from "@/lib/public-brand";
 import { findNewsletterAnywhere } from "@/lib/public-newsletters";
@@ -50,13 +51,18 @@ export default async function KeepPage({ searchParams }) {
 	}
 
 	const archiveUrl = newsletter?.archiveEnabled ? getArchiveUrls(newsletter).siteIndex : null;
+	const texts = getTexts(newsletter?.language);
 
 	return (
-		<main className="flex min-h-dvh items-center justify-center bg-background px-4 py-16">
+		<main
+			lang={readLanguage(newsletter?.language)}
+			dir={getTextDirection(newsletter)}
+			className="flex min-h-dvh items-center justify-center bg-background px-4 py-16"
+		>
 			<StyleTheme theme={newsletter?.theme} />
 			{outcome === "invalid" ? (
-				<CardNotice icon={Link2Off} title="This link doesn't work">
-					It may be older than 90 days. Sign up again to keep getting the newsletter.
+				<CardNotice icon={Link2Off} title={texts.linkBroken}>
+					{texts.keepExpired}
 				</CardNotice>
 			) : (
 				<FormKeep
@@ -64,6 +70,7 @@ export default async function KeepPage({ searchParams }) {
 					newsletterName={newsletter.name}
 					archiveUrl={archiveUrl}
 					outcome={outcome}
+					texts={texts}
 				/>
 			)}
 		</main>

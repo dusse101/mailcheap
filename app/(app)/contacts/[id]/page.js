@@ -42,10 +42,10 @@ import { scoped } from "@/lib/account-scope";
 import { countContactEmails, listContactEmails } from "@/lib/contact-emails";
 import { MAX_CONTACT_FIELDS, contactFieldValues } from "@/lib/contact-fields";
 import { getContactHistory } from "@/lib/contact-history";
+import { getReturnLockText } from "@/lib/block-cleanup-rules";
 import { UNDELIVERABLE_LABELS } from "@/lib/contact-status";
 import { EXIT_LABELS, getEmailNumber } from "@/lib/automation-rules";
 import { listContactAutomations, listManualAutomations } from "@/lib/automations";
-import { listContactTags } from "@/lib/contacts";
 import { formatDate, formatDateTime, formatNumber, formatRate, formatRelative } from "@/lib/format";
 import { gravatarHash } from "@/lib/gravatar";
 import { formatLinkUrl } from "@/lib/link-stats";
@@ -82,10 +82,9 @@ export default async function ContactPage({ params, searchParams }) {
 	const limit = Math.min(MAX_EMAILS, Math.max(EMAILS_STEP, Number.parseInt(query.emails, 10) || EMAILS_STEP));
 	const fields = (account.contactFields ?? []).map(({ key, label, type }) => ({ key, label, type }));
 	const canOpenAutomations = hasRole(view.role, "admin");
-	const [{ emails, nextCursor }, counts, tags, segments, others, contactImport, automations, manual] = await Promise.all([
+	const [{ emails, nextCursor }, counts, segments, others, contactImport, automations, manual] = await Promise.all([
 		listContactEmails(account, contact, { limit }),
 		countContactEmails(account, contact),
-		listContactTags(account, contact.newsletterId),
 		readSegments(account, contact),
 		Contact.find(scoped(account, { email: contact.email, _id: { $ne: contact._id } }))
 			.select({ newsletterId: 1, status: 1 })
@@ -109,7 +108,7 @@ export default async function ContactPage({ params, searchParams }) {
 	const timeline = getTimeline({ emails, hasMore: Boolean(nextCursor), history: getContactHistory(contact) });
 
 	return (
-		<ProviderContactOptions fields={fields} tags={tags}>
+		<ProviderContactOptions fields={fields} newsletterId={String(contact.newsletterId)}>
 			<header className="mb-6 flex flex-wrap items-center gap-x-2 gap-y-4 animate-enter">
 				<div className="flex min-w-0 flex-1 items-center gap-2 sm:mr-auto sm:flex-initial sm:pr-4">
 					<Link
@@ -140,6 +139,8 @@ export default async function ContactPage({ params, searchParams }) {
 						status={contact.status}
 						label={contact.undeliverableAt && (UNDELIVERABLE_LABELS[contact.undeliverableReason] ?? "Undeliverable")}
 						undeliverableReason={contact.undeliverableReason}
+						isOwnerDormant={Boolean(contact.ownerDormantAt)}
+						returnLock={getReturnLockText(contact, account)}
 					/>
 				</div>
 				{/* On a phone, next to the name, above their status. */}

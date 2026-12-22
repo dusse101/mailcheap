@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { accountScoped } from "../lib/account-scope.js";
+import { MAX_INTERNAL_NAME_LENGTH } from "../lib/campaign-name.js";
 import { contentReviewSchema } from "../lib/content-review-schema.js";
 import { PUBLISH_TARGETS } from "../lib/publish-to.js";
 
@@ -10,6 +11,7 @@ const counter = { type: Number, default: 0 };
 const campaignSchema = new mongoose.Schema(
 	{
 		newsletterId: { type: mongoose.Schema.Types.ObjectId, ref: "Newsletter", required: true },
+		internalName: { type: String, trim: true, maxlength: MAX_INTERNAL_NAME_LENGTH, select: false },
 		subject: { type: String, trim: true, default: "" },
 		previewText: { type: String, trim: true, default: "" },
 		// rich: written in the editor, stored as an HTML fragment in html. html: a designed document sent
@@ -29,6 +31,14 @@ const campaignSchema = new mongoose.Schema(
 		pauseCode: { type: String },
 		// When the review of who sends its newsletter held it (lib/sender-review.js): an approval sends the latest one held.
 		heldAt: { type: Date },
+		// Withdrawing a review hold keeps its content, pause code, original hold time and decisions for admins.
+		discarded: {
+			at: { type: Date },
+			via: { type: String },
+			userId: { type: mongoose.Schema.Types.ObjectId },
+			apiKeyId: { type: mongoose.Schema.Types.ObjectId },
+			connectionId: { type: String },
+		},
 		// The email provider's hold on it lifted and it went on by itself (lib/postshiba-status.js): it doesn't again for a
 		// day, so a hold that comes back can't pause and resume it every hour.
 		providerResumedAt: { type: Date },

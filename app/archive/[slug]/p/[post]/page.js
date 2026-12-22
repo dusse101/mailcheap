@@ -12,7 +12,7 @@ import TrackView from "@/components/TrackView";
 import TriggerSubscribe from "@/components/TriggerSubscribe";
 import { loadArchiveAuthor } from "@/lib/archive-author";
 import { renderIssueBody } from "@/lib/archive-content";
-import { countReaders, getArchiveIssue, getArchiveNewsletter, listArchiveIssues, toSubscribePitch } from "@/lib/archive-data";
+import { countReaders, getArchiveIssue, getArchiveNewsletter, listArchiveIssues, toSubscribePitch, withIndexing } from "@/lib/archive-data";
 import { getArchiveUrls } from "@/lib/archive-hosts";
 import { getExternalIssueUrl } from "@/lib/external-site";
 import { getIssueDate } from "@/lib/archive-issues";
@@ -36,7 +36,7 @@ async function getIssuePage(params) {
 
 export async function generateMetadata({ params }) {
 	const page = await getIssuePage(params);
-	return page ? getIssueSeo(page.newsletter, page.issue, undefined, page.author).metadata : {};
+	return page ? getIssueSeo(await withIndexing(page.newsletter), page.issue, undefined, page.author).metadata : {};
 }
 
 export default async function IssuePage({ params }) {
