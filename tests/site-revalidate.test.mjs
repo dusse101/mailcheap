@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
+import { SEND_HOLD_PAUSE_CODE } from "../lib/sending-check-codes.js";
 import { activate, addAuthor, as, callApi, catchRedirect, form, jsonRequest, mockService, signIn, startTestApp, withEnv } from "./helpers/app.mjs";
 import { flushAfter } from "./stubs/next-server.mjs";
 import { published } from "./stubs/qstash.mjs";
 
-// Fork: a reading site that caches issues gets a POST when what's on the web changed: a send finished, a web-only issue
-// was published, a published one was edited or unpublished. Off without both variables, and it never fails or holds up a send.
+// Fork: a reading site that caches issues and shows only sent ones gets one POST when such an issue changed: it became sent,
+// or its page was edited or unpublished. Not while a send goes out, is held or is email only. Off without both variables, and it never fails or holds up a send.
 const SITE = "https://reading-site.example.com";
 const ON = { SITE_REVALIDATE_URL: `${SITE}/api/revalidate`, SITE_REVALIDATE_SECRET: "test-revalidate-secret" };
+const SENT = { status: "sent" };
 let app;
 let m;
 let user;
@@ -24,6 +26,9 @@ before(async () => {
 		apiKeys: await import("../app/(app)/api-keys/actions.js"),
 		sendBatchRoute: await import("../app/api/jobs/send-batch/route.js"),
 		site: await import("../lib/site-revalidate.js"),
+		scheduling: await import("../lib/scheduling.js"),
+		checks: await import("../lib/sending-checks.js"),
+		Account: (await import("../models/Account.js")).default,
 		Campaign: (await import("../models/Campaign.js")).default,
 		Newsletter: (await import("../models/Newsletter.js")).default,
 	};
@@ -64,13 +69,18 @@ async function runSendJobs() {
 	}
 }
 
-async function statusAfterSending(id) {
+const load = (id) => m.Campaign.findOne({ accountId: user.accountId, _id: id }).lean();
+
+async function start(id) {
 	assert.deepEqual(await as(user, () => m.campaigns.sendCampaign(id, {})), { ok: true });
 	await flushAfter();
-	posts = [];
+}
+
+async function statusAfterSending(id) {
+	await start(id);
 	await runSendJobs();
 	await flushAfter();
-	return (await m.Campaign.findOne({ accountId: user.accountId, _id: id }).lean()).status;
+	return (await load(id)).status;
 }
 
 // Runs with the console's errors kept instead of printed.
@@ -87,9 +97,14 @@ async function withErrors(run) {
 }
 
 describe("telling the reading site", () => {
-	test("a finished send posts once the issue is sent, with the secret", async () => {
+	test("a send posts once in all: when it finishes, not when it starts, with the secret", async () => {
 		await withEnv(ON, async () => {
-			assert.equal(await statusAfterSending(await draft()), "sent");
+			const id = await draft();
+			await start(id);
+			assert.equal((await load(id)).status, "sending");
+			assert.deepEqual(posts, [], "the site doesn't show it yet");
+			await runSendJobs();
+			await flushAfter();
 		});
 		assert.deepEqual(posts, [{ path: "/api/revalidate", method: "POST", authorization: "Bearer test-revalidate-secret", redirect: "error", hasTimeout: true, status: "sent" }]);
 	});
@@ -113,9 +128,62 @@ describe("telling the reading site", () => {
 		});
 	});
 
+	test("a scheduled send posts once too, when it finishes", async () => {
+		await withEnv(ON, async () => {
+			const id = await draft();
+			const scheduledAt = new Date();
+			await m.Campaign.updateOne({ accountId: user.accountId, _id: id }, { $set: { status: "scheduled", scheduledAt } });
+			const result = await m.scheduling.runScheduledSend({ accountId: String(user.accountId), campaignId: id, scheduledAt: scheduledAt.toISOString() });
+			assert.equal(result.started, true, JSON.stringify(result));
+			await flushAfter();
+			assert.deepEqual(posts, []);
+			await runSendJobs();
+			await flushAfter();
+			assert.deepEqual(posts.map(({ status }) => status), ["sent"]);
+		});
+	});
+
+	test("an email-only issue never posts, and neither does one held, or edited before it's sent", async () => {
+		await withEnv(ON, async () => {
+			assert.equal(await statusAfterSending(await draft("email")), "sent");
+			assert.deepEqual(posts, [], "email only");
+
+			await m.Account.updateOne({ _id: user.accountId }, { $set: { sendingHold: { at: new Date(), reason: "A look first" } } });
+			const held = await draft();
+			await as(user, () => m.campaigns.sendCampaign(held, {}));
+			await flushAfter();
+			await m.Account.updateOne({ _id: user.accountId }, { $unset: { sendingHold: 1 } });
+			assert.equal((await load(held)).status, "paused");
+			assert.deepEqual(posts, [], "held");
+
+			const going = await draft();
+			await start(going);
+			assert.equal((await callApi("PATCH", `/api/v1/campaigns/${going}/archive`, { key: user.key, body: { slug: "moved-early" } })).status, 200);
+			await flushAfter();
+			assert.deepEqual(posts, [], "still sending");
+			await runSendJobs();
+			await flushAfter();
+			assert.equal(posts.length, 1);
+		});
+	});
+
+	test("a held send an admin ends posts: it counts as sent from then on", async () => {
+		await withEnv(ON, async () => {
+			const id = await draft();
+			await start(id);
+			await m.Campaign.updateOne({ accountId: user.accountId, _id: id }, { $set: { status: "paused", pauseCode: SEND_HOLD_PAUSE_CODE } });
+			assert.equal((await m.checks.endSendHold({ campaignId: id, admin: { email: "admin@example.com" } })).ok, true);
+			await flushAfter();
+			assert.deepEqual(posts.map(({ status }) => status), ["sent"]);
+			await runSendJobs();
+			await flushAfter();
+			assert.equal(posts.length, 1);
+		});
+	});
+
 	test("off unless both variables are set, and only to an https address", async () => {
-		for (const env of [{}, { SITE_REVALIDATE_URL: ON.SITE_REVALIDATE_URL }, { SITE_REVALIDATE_SECRET: "x" }, { ...ON, SITE_REVALIDATE_URL: " " }]) m.site.revalidateSite(env);
-		const errors = await withErrors(() => m.site.revalidateSite({ ...ON, SITE_REVALIDATE_URL: "http://reading-site.example.com/api/revalidate" }));
+		for (const env of [{}, { SITE_REVALIDATE_URL: ON.SITE_REVALIDATE_URL }, { SITE_REVALIDATE_SECRET: "x" }, { ...ON, SITE_REVALIDATE_URL: " " }]) m.site.revalidateSite(SENT, env);
+		const errors = await withErrors(() => m.site.revalidateSite(SENT, { ...ON, SITE_REVALIDATE_URL: "http://reading-site.example.com/api/revalidate" }));
 		assert.equal(errors.length, 1);
 		assert.equal(await statusAfterSending(await draft()), "sent");
 		assert.deepEqual(posts, []);
@@ -129,6 +197,7 @@ describe("telling the reading site", () => {
 		];
 		for (const next of answers) {
 			answer = next;
+			posts = [];
 			const errors = await withErrors(() => withEnv(ON, async () => assert.equal(await statusAfterSending(await draft()), "sent")));
 			assert.equal(posts.length, 1);
 			assert.ok(errors.some((line) => line.includes("[site-revalidate]")));
@@ -139,7 +208,7 @@ describe("telling the reading site", () => {
 	test("the caller never waits for the site", async () => {
 		let release;
 		answer = () => new Promise((resolve) => (release = () => resolve({ ok: true })));
-		assert.equal(m.site.revalidateSite({ ...process.env, ...ON }), undefined);
+		assert.equal(m.site.revalidateSite(SENT, { ...process.env, ...ON }), undefined);
 		const flushed = flushAfter();
 		while (!release) await new Promise((resolve) => setImmediate(resolve));
 		release();
