@@ -147,15 +147,18 @@ describe("telling the reading site", () => {
 		const edits = [
 			[{ title: "A better title" }, (web) => assert.equal(web.title, "A better title")],
 			[{ description: "A better description" }, (web) => assert.equal(web.description, "A better description")],
-			[{ content: "<p>Only on the web</p>", format: "rich" }, (web) => assert.match(web.content, /Only on the web/)],
+			[{ content: "<p>Only on the web</p>", format: "rich" }, (web) => assert.deepEqual([web.edited, web.format, /Only on the web/.test(web.content)], [true, "rich", true])],
+			[{ content: "**Only** on the web", format: "markdown" }, (web) => assert.deepEqual([web.format, web.content], ["markdown", "**Only** on the web"])],
 			[{ title: "", description: "", content: null }, (web) => assert.deepEqual([web.title, web.description, web.format, web.content], [null, null, null, null])],
+			[{ slug: "moved-for-the-site" }, (_web, listed) => assert.equal(listed.archiveSlug, "moved-for-the-site")],
+			[{ pinned: true }, (_web, listed) => assert.equal(listed.archivePinned, true)],
 		];
 		for (const [body, check] of edits) {
 			await new Promise((resolve) => setTimeout(resolve, 5));
 			const edited = await callApi("PATCH", `/api/v1/campaigns/${id}/archive`, { key: user.key, body });
 			assert.equal(edited.status, 200, JSON.stringify(edited.body));
 			const next = await read();
-			check(next.one.web);
+			check(next.one.web, next.listed);
 			assert.equal(next.listed.web.title, next.one.web.title);
 			assert.equal(next.listed.web.description, next.one.web.description);
 			assert.deepEqual([next.one.subject, next.one.previewText, next.one.content], [last.one.subject, last.one.previewText, last.one.content], "the email's stay as sent");
