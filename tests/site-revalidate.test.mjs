@@ -128,6 +128,45 @@ describe("telling the reading site", () => {
 		});
 	});
 
+	// What the site relies on (its lib/mailcheap.js and lib/issue-cache.js): with its read key, the page's own title, description and
+	// content come under web, next to the email's as sent, and updatedAt moves, which is how it knows an issue it keeps has changed.
+	test("a page edit reaches the site's read key under web, and bumps updatedAt", async () => {
+		const readKey = (await as(user, () => m.apiKeys.createApiKey(null, form({ name: "Site", level: "read" })))).key;
+		const id = await draft("web");
+		assert.deepEqual(await as(user, () => m.campaigns.sendCampaign(id, {})), { ok: true });
+		await flushAfter();
+		const read = async () => {
+			const one = await callApi("GET", `/api/v1/campaigns/${id}`, { key: readKey });
+			const list = await callApi("GET", "/api/v1/campaigns?newsletter=site-notes&status=sent&limit=200", { key: readKey });
+			assert.equal(one.status, 200, JSON.stringify(one.body));
+			const listed = list.body.campaigns.find((campaign) => campaign.id === id);
+			assert.equal(listed.updatedAt, one.body.updatedAt, "the list and the issue agree on updatedAt");
+			return { one: one.body, listed };
+		};
+		let last = await read();
+		const edits = [
+			[{ title: "A better title" }, (web) => assert.equal(web.title, "A better title")],
+			[{ description: "A better description" }, (web) => assert.equal(web.description, "A better description")],
+			[{ content: "<p>Only on the web</p>", format: "rich" }, (web) => assert.deepEqual([web.edited, web.format, /Only on the web/.test(web.content)], [true, "rich", true])],
+			[{ content: "**Only** on the web", format: "markdown" }, (web) => assert.deepEqual([web.format, web.content], ["markdown", "**Only** on the web"])],
+			[{ title: "", description: "", content: null }, (web) => assert.deepEqual([web.title, web.description, web.format, web.content], [null, null, null, null])],
+			[{ slug: "moved-for-the-site" }, (_web, listed) => assert.equal(listed.archiveSlug, "moved-for-the-site")],
+			[{ pinned: true }, (_web, listed) => assert.equal(listed.archivePinned, true)],
+		];
+		for (const [body, check] of edits) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			const edited = await callApi("PATCH", `/api/v1/campaigns/${id}/archive`, { key: user.key, body });
+			assert.equal(edited.status, 200, JSON.stringify(edited.body));
+			const next = await read();
+			check(next.one.web, next.listed);
+			assert.equal(next.listed.web.title, next.one.web.title);
+			assert.equal(next.listed.web.description, next.one.web.description);
+			assert.deepEqual([next.one.subject, next.one.previewText, next.one.content], [last.one.subject, last.one.previewText, last.one.content], "the email's stay as sent");
+			assert.ok(Date.parse(next.one.updatedAt) > Date.parse(last.one.updatedAt), `updatedAt moves on ${JSON.stringify(body)}`);
+			last = next;
+		}
+	});
+
 	test("a scheduled send posts once too, when it finishes", async () => {
 		await withEnv(ON, async () => {
 			const id = await draft();
